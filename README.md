@@ -103,3 +103,6 @@ OpenAI wire formats. They take several minutes and never contact a real provider
 To add a provider, subclass `InferenceProvider` in `src/bball_ainalyst/providers/base.py` (two methods: `infer`, which takes
 images, a prompt and a JSON schema and returns JSON, and `list_models`), then register it in `providers/__init__.py` and add
 an entry to `DEFAULTS` in `config.py`.
+## Author
+Andrea Marson <am.dev.75@gmail.com>
+https://andreamarson.com
