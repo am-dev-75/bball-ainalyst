@@ -1,10 +1,12 @@
 """Settings and API keys. Keys live in the user's config folder, never in the project."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from dataclasses import asdict, fields
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import platformdirs
 
@@ -32,10 +34,12 @@ DEFAULTS = {
     "providers": [
         {"id": "anthropic", "kind": "anthropic", "name": "Anthropic", "model": "claude-opus-5-5"},
         {"id": "openai", "kind": "openai", "name": "OpenAI", "model": "gpt-6.3-astra"},
-        {"id": "local", "kind": "openai_compatible", "name": "Local or gateway",
+        {"id": "gateway", "kind": "openai_compatible", "name": "AI gateway", "base_url": "https://openrouter.ai/api/v1"},
+        {"id": "local", "kind": "openai_compatible", "name": "Local server",
          "base_url": "http://localhost:11434/v1", "concurrency": 1},
     ],
-    "prices": {},
+    "prices": {},  # set by hand: {"model": [input, output]} in USD per million tokens
+    "listed_prices": {},  # read from the server: {provider id: {model: [input, output]}}
     "sample_fps": 2.0,
     "frames_per_request": 6,
     "image_edge": 1280,
@@ -48,6 +52,29 @@ def load() -> dict:
     path = settings_path()
     if path.exists():
         s.update(json.loads(path.read_text("utf-8")))
+    return split_local(s)
+
+
+def is_local(url: str) -> bool:
+    """This computer or the local network, as opposed to a service on the internet."""
+    host = urlsplit(url).hostname or ""
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return "." not in host or host.endswith((".local", ".lan", ".home.arpa"))
+
+
+def split_local(s: dict) -> dict:
+    """Older settings had one entry for local servers and gateways. Sort it into the right one."""
+    old = next((p for p in s["providers"] if p.get("name") == "Local or gateway"), None)
+    if old is None:
+        return s
+    target = "local" if is_local(clean_url(old["kind"], old.get("base_url", ""))) else "gateway"
+    fresh = json.loads(json.dumps([p for p in DEFAULTS["providers"] if p["id"] in ("gateway", "local")]))
+    pair = [{**old, "id": target, "name": p["name"]} if p["id"] == target else p for p in fresh]
+    s["providers"] = [p for p in s["providers"] if p is not old] + pair
+    if s["active"] == old["id"]:
+        s["active"] = target
     return s
 
 
@@ -60,9 +87,19 @@ def save(settings: dict) -> None:
     tmp.replace(path)
 
 
+def clean_url(kind: str, url: str) -> str:
+    """Complete a bare host name: people paste the site's address, the API is under /v1."""
+    url = (url or "").strip().rstrip("/")
+    parts = urlsplit(url)
+    if parts.hostname in ("openrouter.ai", "www.openrouter.ai") and parts.path in ("", "/api", "/v1"):
+        return "https://openrouter.ai/api/v1"
+    return url + "/v1" if kind == "openai_compatible" and parts.netloc and not parts.path else url
+
+
 def public(settings: dict) -> dict:
     """Settings as the browser may see them: says whether a key exists, never the key."""
     out = json.loads(json.dumps(settings))
+    out.pop("listed_prices", None)
     for p in out["providers"]:
         stored = bool(p.pop("api_key", ""))
         env = ENV_KEYS.get(p["kind"], "")
@@ -80,7 +117,8 @@ def update(patch: dict) -> dict:
         for p in patch["providers"]:
             prev = old.get(p["id"], {})
             q = {k: v for k, v in p.items() if k in allowed}
-            same_server = prev.get("base_url", "") == q.get("base_url", "") and prev.get("kind") == q.get("kind")
+            q["base_url"] = clean_url(q.get("kind", ""), q.get("base_url", ""))
+            same_server = clean_url(prev.get("kind", ""), prev.get("base_url", "")) == q["base_url"] and prev.get("kind") == q.get("kind")
             # Never carry a saved key over to a different server.
             if "api_key" not in q and prev.get("api_key") and same_server:
                 q["api_key"] = prev["api_key"]
@@ -98,6 +136,7 @@ def provider_config(settings: dict, provider_id: str | None = None) -> ProviderC
     for p in settings["providers"]:
         if p["id"] == pid:
             c = ProviderConfig(**p)
+            c.base_url = clean_url(c.kind, c.base_url)
             c.api_key = c.api_key or os.environ.get(ENV_KEYS.get(c.kind, ""), "")
             return c
     raise KeyError(pid)

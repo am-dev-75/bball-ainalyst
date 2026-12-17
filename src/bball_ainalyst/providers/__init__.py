@@ -1,6 +1,6 @@
 from .anthropic_provider import AnthropicProvider
 from .base import (BadOutput, Image, InferenceProvider, InferenceRequest, InferenceResult,
-                   ProviderConfig, ProviderError, Usage)
+                   ModelInfo, ProviderConfig, ProviderError, Usage)
 from .openai_provider import OpenAICompatibleProvider, OpenAIProvider
 
 PROVIDERS: dict[str, type[InferenceProvider]] = {

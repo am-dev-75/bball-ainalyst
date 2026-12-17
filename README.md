@@ -32,7 +32,10 @@ Open **Settings**, choose the provider, fill it in, and press **Save, test and l
 |---|---|
 | Anthropic | An API key. Or leave it empty and use `ANTHROPIC_API_KEY` or an `ant auth login` sign-in. |
 | OpenAI | An API key. Or leave it empty and use `OPENAI_API_KEY`. |
-| Local or gateway | The server address ending in `/v1`, a model that accepts images, and a key if needed (`BBALL_API_KEY`). |
+| AI gateway | Your key and the gateway's address. OpenRouter's is already filled in. |
+| Local server | The server address, usually ending in `/v1`, and a model that accepts images. A key only if your server asks for one. |
+
+The last two also read their key from `BBALL_API_KEY`.
 
 *Coordinates used*: most models answer in pixels. Qwen-VL and Gemini models often use a 0–1000 scale; switch if boxes are
 clearly misplaced. Anthropic and OpenAI can also be pointed at a gateway with *Server address*.
@@ -43,7 +46,8 @@ not shown again in the browser.
 ## Use it
 
 1. Drop in a video, or open it by path. Your original file is never changed.
-2. Press **Analyse**, choose a range (start with 20 to 60 seconds) and check the estimated cost.
+2. Beside the video, choose a range (start with 20 to 60 seconds) and press **Estimate cost**. This is free and sends nothing to
+   the provider. Then press **Analyse this part**.
 3. Select players by clicking them in the video, on the map or in the list. Select several to compare them.
 4. Correct what is wrong: rename, merge or remove players, change a shooter or result. Statistics update at once, at no cost.
 5. If the court lines do not sit on the real ones, open **Court setup**, mark the rim and a few floor points, and apply.
@@ -51,12 +55,26 @@ not shown again in the browser.
 
 Space plays and pauses; arrow keys step one frame, with Shift one second.
 
+## Where files are kept
+
+Each video gets a folder with a converted copy (`proxy.mp4`) and its results. An uploaded original is removed after conversion;
+a file opened by path stays where it is. Deleting a video in the app deletes its folder.
+
+| System | Folder |
+|---|---|
+| Linux | `~/.local/share/bball-ainalyst/projects` |
+| macOS | `~/Library/Application Support/bball-ainalyst/projects` |
+| Windows | `%LOCALAPPDATA%\bball-ainalyst\projects` |
+
+To use another place for all the app's data, settings and saved keys included, set `BBALL_DATA_DIR`.
+
 ## Cost and privacy
 
 - **Still frames of the chosen range, with the people in it, are sent to the provider you selected.** Get the consent you need,
   especially for minors, or use a local server. The video file itself and the results stay on your computer.
 - Cost is estimated before you start, and a run stops at the spending limit in Settings (3 USD by default). Requests already
-  under way can slightly exceed it. The limit does not work for models whose price is unknown; add those under `prices` in the settings file
+  under way can slightly exceed it. Prices are built in for Anthropic and OpenAI and read from
+  OpenRouter's model list. The limit does not work for models whose price is unknown; add those under `prices` in the settings file
   as `"model": [input, output]` in USD per million tokens. A coaching report is a separate small request outside that limit.
 - Answers are cached: repeating the same analysis, or continuing a stopped one, does not pay again for finished requests.
 

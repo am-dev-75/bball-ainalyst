@@ -2,6 +2,7 @@
 import {api, clock, h, s, toast} from './lib.js'
 import {courtSvg, halfInUse} from './court.js'
 import {$, state, teamColor, teamHex, title, nameOf} from './state.js'
+import {estimator} from './estimate.js'
 import {drawSetup, renderBelow, setupPointer} from './panels.js'
 
 export function buildView(p) {
@@ -32,7 +33,10 @@ export function buildView(p) {
   const speed = h('select', {'aria-label': 'Playback speed', onchange: () => video.playbackRate = +speed.value}, [.25, .5, 1, 1.5, 2].map(x => h('option', {value: String(x), selected: x === 1}, `${x}×`)))
 
   const mapBox = h('div', {class: 'panel map'})
-  if (!r) mapBox.append(h('h2', {}, 'Not analysed yet'), h('p', {class: 'muted'}, 'Press Analyse to choose a part of the video and see the estimated cost. A clip of 20 to 60 seconds is a good start.'))
+  const busy = p.job && !p.job.done
+  state.clearEstimate = null
+  if (!r) mapBox.append(h('h2', {}, busy ? 'Analysis running' : 'Not analysed yet'),
+    ...(busy ? [] : [h('p', {class: 'muted'}, 'Choose a part of the video to see what it would cost. A clip of 20 to 60 seconds is a good start.'), estimator(p, state.analyse)]))
   else {
     const teamName = id => { const t = r.teams.find(t => t.id === id); const n = t?.name || (t?.jersey && `${t.jersey} jerseys`.toLowerCase()); return `Team ${id}${n ? ` (${n})` : ''}` }
     mapBox.append(h('div', {class: 'row'}, h('h2', {class: 'grow'}, 'Court map'), h('span', {class: 'muted small'}, 'Estimated positions')),

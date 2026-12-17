@@ -154,7 +154,16 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
             c = config.provider_config(config.load(), provider_id)
         except KeyError:
             raise HTTPException(404, "Provider not found")
-        return {"models": PROVIDERS[c.kind](ProviderConfig(**{**c.__dict__, "model": c.model or "-"})).list_models()}
+        found = PROVIDERS[c.kind](ProviderConfig(**{**c.__dict__, "model": c.model or "-"})).list_models()
+        with store.lock:
+            s = config.load()
+            s["listed_prices"][provider_id] = {m.id: m.price for m in found if m.price}
+            config.save(s)
+        return {"models": [{"id": m.id, "price": price(s, m.id, provider_id)} for m in found]}
+
+    def price(settings, model, provider_id=None):
+        listed = settings["listed_prices"].get(provider_id or settings["active"], {})
+        return price_for(model, {**listed, **settings["prices"]})
 
     # --- projects ---
 
@@ -257,9 +266,6 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
         if b - a < v["fps"]:
             raise HTTPException(400, "Choose at least one second of video")
         return a, b
-
-    def price(settings, model):
-        return price_for(model, settings["prices"])
 
     @app.post("/api/projects/{pid}/estimate")
     def estimate(pid: str, body: dict):

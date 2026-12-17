@@ -2,6 +2,7 @@ import {api, clock, dialog, guard, h, toast} from './lib.js'
 import {$, state} from './state.js'
 import {renderBelow} from './panels.js'
 import {buildView} from './view.js'
+import {estimateText, fetchEstimate, rangeFields} from './estimate.js'
 
 let pollTimer = null
 
@@ -61,31 +62,52 @@ async function openSettings() {
   const active = h('select', {}, cfg.providers.map(p => h('option', {value: p.id, selected: p.id === cfg.active}, p.name)))
   const readers = []
   const blocks = cfg.providers.map(p => {
-    const compatible = p.kind === 'openai_compatible', models = h('select', {onchange: () => { model.value = models.value }})
-    const picker = h('label', {hidden: true}, 'Available models', models)
-    const key = h('input', {type: 'password', autocomplete: 'off', placeholder: p.key_source ? `In use: ${p.key_source}` : compatible ? 'Often not needed' : 'Paste your key'})
+    const compatible = p.kind === 'openai_compatible', keyless = compatible && p.id !== 'gateway', models = h('select', {size: '7', 'aria-label': 'Available models', onchange: () => { model.value = models.value }})
+    const filter = h('input', {type: 'search', placeholder: 'Filter the list, for example qwen', oninput: () => fill()})
+    const status = h('p', {class: 'small', 'aria-live': 'polite', hidden: true})
+    const picker = h('div', {class: 'stack', hidden: true}, h('label', {}, 'Available models (USD per million tokens: input / output)', filter, models))
+    let found = []
+    const fill = () => {
+      const want = filter.value.trim().toLowerCase(), shown = found.filter(x => x.id.toLowerCase().includes(want))
+      models.replaceChildren(...shown.map(x => h('option', {value: x.id}, `${x.id}${x.price ? `  ·  $${+x.price[0].toFixed(3)} / $${+x.price[1].toFixed(3)}` : ''}`)))
+      models.value = model.value
+    }
+    const list = async () => {
+      found = (await api('GET', `/providers/${p.id}/models`)).models
+      picker.hidden = !found.length
+      fill()
+      models.selectedOptions[0]?.scrollIntoView({block: 'nearest'})
+    }
+    const say = (text, bad) => { status.hidden = false; status.className = bad ? 'note error small' : 'muted small'; status.textContent = text }
+    // Lists that can already be read are shown without asking.
+    if (p.key_source || (p.id === cfg.active && keyless)) list().catch(e => say(e.message, true))
+    const key = h('input', {type: 'password', autocomplete: 'off', placeholder: p.key_source ? `In use: ${p.key_source}` : keyless ? 'Often not needed' : 'Paste your key'})
     const model = h('input', {value: p.model || '', placeholder: 'Model name', oninput: () => { models.value = model.value }})
-    const url = h('input', {value: p.base_url || '', placeholder: compatible ? 'http://localhost:11434/v1' : 'Default'})
+    const url = h('input', {value: p.base_url || '', placeholder: p.id === 'gateway' ? 'https://openrouter.ai/api/v1' : compatible ? 'http://localhost:11434/v1' : 'Default'})
     const coords = h('select', {}, h('option', {value: 'pixel', selected: p.coords !== 'norm1000'}, 'Pixels'), h('option', {value: 'norm1000', selected: p.coords === 'norm1000'}, '0–1000 (Qwen-VL, Gemini)'))
     const parallel = h('input', {type: 'number', min: '1', max: '16', value: String(p.concurrency || 4)}), forget = h('input', {type: 'checkbox'})
     readers.push(() => ({id: p.id, kind: p.kind, name: p.name, model: model.value.trim(), base_url: url.value.trim(), coords: coords.value, concurrency: +parallel.value,
       ...(key.value ? {api_key: key.value.trim()} : forget.checked && {api_key: ''})}))
-    return h('fieldset', {}, h('legend', {}, p.name),
-      h('div', {class: 'two'}, h('label', {}, 'API key', key), h('label', {}, 'Model', model)), picker,
+    const hint = {gateway: 'OpenRouter, LiteLLM, a company gateway, or any other service with an OpenAI-compatible API.',
+      local: 'Ollama, vLLM, LM Studio or similar, on this computer or your network.'}[p.id]
+    return h('fieldset', {}, h('legend', {}, p.name), hint && h('p', {class: 'muted small'}, hint),
+      h('div', {class: 'two'}, h('label', {}, 'API key', key), h('label', {}, 'Model', model)),
       h('div', {class: 'two'}, h('label', {}, 'Server address', url), h('label', {}, 'Coordinates used', coords), h('label', {}, 'Parallel requests', parallel)),
       h('div', {class: 'row'}, h('button', {type: 'button', onclick: guard(async () => {
-        await save()
-        const found = (await api('GET', `/providers/${p.id}/models`)).models
-        models.replaceChildren(h('option', {value: '', disabled: true}, 'Choose a model'), ...found.map(x => h('option', {value: x}, x)))
-        models.value = found.includes(model.value) ? model.value : ''
-        picker.hidden = !found.length
-        toast(`Connected to ${p.name}: ${found.length} model${found.length === 1 ? '' : 's'} available${found.length ? '. Choose one from the list' : ''}.`)
-      })}, 'Save, test and list models'), p.key_source === 'saved' && h('label', {class: 'inline'}, forget, 'Remove saved key')))
+        say('Connecting…')
+        try {
+          const saved = await save()
+          url.value = saved.providers.find(x => x.id === p.id).base_url || ''
+          state.clearEstimate?.()
+          await list()
+          say(`Connected: ${found.length} model${found.length === 1 ? '' : 's'}${found.length ? '. Choose one in the list, then press Save at the bottom.' : '.'}`)
+        } catch (e) { say(e.message, true) }
+      })}, 'Save, test and list models'), p.key_source === 'saved' && h('label', {class: 'inline'}, forget, 'Remove saved key')), status, picker)
   })
   const number = (key, o) => [key, h('input', {type: 'number', value: String(cfg[key]), ...o})]
   const g = Object.fromEntries([number('sample_fps', {step: '.5', min: '.5', max: '10'}), number('frames_per_request', {min: '1', max: '20'}), number('image_edge', {step: 'any', min: '512', max: '2560'}), number('max_cost', {step: 'any', min: '0'})])
   const save = () => api('PUT', '/settings', {active: active.value, providers: readers.map(f => f()), ...Object.fromEntries(Object.entries(g).map(([k, e]) => [k, +e.value]))})
-  const d = dialog(h('form', {onsubmit: guard(async e => { e.preventDefault(); await save(); d.close(); toast('Settings saved.') })},
+  const d = dialog(h('form', {onsubmit: guard(async e => { e.preventDefault(); await save(); state.clearEstimate?.(); d.close(); toast('Settings saved.') })},
     h('h2', {}, 'Settings'), h('label', {}, 'Analyse with', active), blocks,
     h('fieldset', {}, h('legend', {}, 'Analysis'), h('div', {class: 'two'},
       h('label', {}, 'Frames sent per second', g.sample_fps), h('label', {}, 'Frames per request', g.frames_per_request),
@@ -106,7 +128,7 @@ async function openProject(id, keep = false) {
   if (r?.players.length && !keep) state.selected.add([...r.players].sort((a, b) => b.stats.fg.attempts - a.stats.fg.attempts || b.stats.time_visible - a.stats.time_visible)[0].id)
   $('top').replaceChildren(h('button', {class: 'quiet', onclick: () => location.hash = ''}, '← Videos'), h('h1', {class: 'grow'}, p.name),
     ...(r ? [h('a', {href: `/api/projects/${id}/export.csv`}, 'Export CSV'), h('a', {href: `/api/projects/${id}/export.json`}, 'Export JSON')] : []),
-    ...(p.video ? [h('button', {class: 'primary', disabled: busy, onclick: guard(openAnalyze)}, r ? 'Analyse again' : 'Analyse')] : []), settingsButton())
+    ...(p.video ? [h('button', {class: 'primary', disabled: busy, onclick: () => state.analyse()}, r ? 'Analyse again' : 'Analyse')] : []), settingsButton())
   const jobBox = h('div')
   state.view?.stop()
   state.view = p.video ? buildView(p) : null
@@ -116,6 +138,7 @@ async function openProject(id, keep = false) {
   if (busy) poll(id, jobBox)
 }
 state.reopen = openProject
+state.analyse = guard(openAnalyze)
 
 function showJob(box, job) {
   if (!job || (job.done && !job.error)) return box.replaceChildren()
@@ -142,33 +165,26 @@ function poll(id, box) {
   }, 700)
 }
 
-async function openAnalyze() {
-  const p = state.project
-  const field = v => h('input', {type: 'number', step: 'any', min: '0', value: String(+v.toFixed(1))})
-  const from = field(p.range[0]), to = field(p.range[1]), info = h('div', {class: 'stack'}), go = h('button', {class: 'primary'}, 'Start analysis')
-  const here = input => h('button', {type: 'button', onclick: () => { input.value = state.view.video.currentTime.toFixed(1); refresh() }}, 'Use current position')
+async function openAnalyze(range = state.project.range) {
+  const p = state.project, info = h('div', {class: 'stack'}), go = h('button', {class: 'primary'}, 'Start analysis')
   let n = 0
   const refresh = async () => {
     const k = ++n
     try {
-      const e = await api('POST', `/projects/${p.id}/estimate`, {range: [+from.value, +to.value]})
+      const e = await fetchEstimate(p.id, fields.value())
       if (k !== n) return
-      const [lo, hi] = e.cost_usd
       const where = /\/\/(localhost|127\.|\[::1\])/.test(e.base_url) ? 'to the server on this computer' : `to ${e.base_url || e.provider} over the internet`
       go.disabled = false
-      info.replaceChildren(h('p', {}, h('b', {}, lo == null ? 'Cost unknown for this model' : `About $${lo.toFixed(2)} to $${hi.toFixed(2)}`),
-        ` · ${e.frames} frames · about ${e.requests} requests · ${e.model}`),
-        h('p', {class: 'muted small'}, `A rough estimate: it grows with the number of players and how much the model reasons.${lo != null && e.max_cost ? ` The run stops at $${e.max_cost.toFixed(2)}.` : ''}`),
-        h('p', {class: 'note small'}, `Still frames from this part of the video, with the people in it, are sent ${where}.`))
+      info.replaceChildren(...estimateText(e), h('p', {class: 'note small'}, `Still frames from this part of the video, with the people in it, are sent ${where}.`))
     } catch (err) { if (k === n) { go.disabled = true; info.replaceChildren(h('p', {class: 'note error'}, err.message)) } }
   }
-  from.oninput = to.oninput = refresh
+  const fields = rangeFields(range, refresh)
   const d = dialog(h('form', {onsubmit: guard(async e => {
     e.preventDefault()
-    await api('POST', `/projects/${p.id}/analyze`, {range: [+from.value, +to.value]})
+    await api('POST', `/projects/${p.id}/analyze`, {range: fields.value()})
     d.close()
     await openProject(p.id)
-  })}, h('h2', {}, 'Analyse'), h('div', {class: 'two'}, h('label', {}, 'From (seconds)', from, here(from)), h('label', {}, 'To (seconds)', to, here(to))), info,
+  })}, h('h2', {}, 'Analyse'), fields.root, info,
     h('div', {class: 'row'}, go, h('button', {type: 'button', onclick: () => d.close()}, 'Cancel'))))
   refresh()
 }

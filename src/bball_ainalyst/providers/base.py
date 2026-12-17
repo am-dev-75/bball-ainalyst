@@ -43,6 +43,12 @@ class InferenceResult:
     model: str
 
 
+@dataclass
+class ModelInfo:
+    id: str
+    price: tuple[float, float] | None = None  # USD per million tokens (input, output), if the server says
+
+
 class ProviderError(RuntimeError):
     """A failure worth showing to the user as is."""
 
@@ -75,7 +81,7 @@ class InferenceProvider(ABC):
     def infer(self, request: InferenceRequest) -> InferenceResult: ...
 
     @abstractmethod
-    def list_models(self) -> list[str]: ...
+    def list_models(self) -> list[ModelInfo]: ...
 
     # Image sizing. Boxes come back in the pixels the model saw, so images must be
     # sent at a size the service will not shrink behind our back.

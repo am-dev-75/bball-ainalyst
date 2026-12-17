@@ -121,3 +121,66 @@ def test_whole_flow(client, tmp_path):
     assert client.delete(base).status_code == 200 and client.get(base).status_code == 404
     assert clip.exists()
     server.shutdown()
+
+
+@pytest.mark.parametrize("kind,given,expected", [
+    ("openai_compatible", "https://openrouter.ai/", "https://openrouter.ai/api/v1"),
+    ("openai_compatible", "https://openrouter.ai/api/v1/", "https://openrouter.ai/api/v1"),
+    ("openai_compatible", "http://localhost:11434", "http://localhost:11434/v1"),
+    ("openai_compatible", "http://host/custom/path", "http://host/custom/path"),
+    ("anthropic", "https://gateway.example", "https://gateway.example"), ("openai", "", "")])
+def test_addresses_are_completed(kind, given, expected):
+    assert config.clean_url(kind, given) == expected
+
+
+def models_server(reply, kind="application/json"):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.end_headers()
+            self.wfile.write(reply.encode())
+
+    s = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s, f"http://127.0.0.1:{s.server_port}"
+
+
+def test_model_list_with_prices(client):
+    def entry(id, inputs, prompt):
+        return {"id": id, "object": "model", "created": 0, "owned_by": "x", "pricing": {"prompt": prompt, "completion": "0.00000047"},
+                "architecture": {"input_modalities": inputs, "output_modalities": ["text"]}}
+    s, url = models_server(json.dumps({"object": "list", "data": [
+        entry("b/sees", ["text", "image"], "0.00000015"), entry("a/blind", ["text"], "0.1"), entry("c/varies", ["text", "image"], "-1")]}))
+    settings(client, kind="openai_compatible", model="b/sees", base_url=url)
+    assert client.get("/api/providers/openai/models").json()["models"] == [
+        {"id": "b/sees", "price": [0.15, 0.47]}, {"id": "c/varies", "price": None}]
+    assert config.load()["listed_prices"]["openai"] == {"b/sees": [0.15, 0.47]}
+    s.shutdown()
+
+
+def test_a_web_page_is_explained(client):
+    s, url = models_server("<html>Welcome</html>", "text/html")
+    settings(client, kind="openai_compatible", base_url=url)
+    r = client.get("/api/providers/openai/models")
+    assert r.status_code == 400 and "/v1" in r.json()["detail"]
+    s.shutdown()
+
+
+@pytest.mark.parametrize("url,target", [("https://openrouter.ai/", "gateway"), ("http://localhost:11434/v1", "local"),
+                                        ("http://192.168.1.20:8000/v1", "local"), ("https://ai.example.com/v1", "gateway")])
+def test_old_combined_entry_is_split(client, url, target):
+    old = {"id": "local", "kind": "openai_compatible", "name": "Local or gateway", "model": "m", "base_url": url, "api_key": KEY}
+    config.save({**config.DEFAULTS, "active": "local", "providers": config.DEFAULTS["providers"][:2] + [old]})
+    s = config.load()
+    assert [p["id"] for p in s["providers"]] == ["anthropic", "openai", "gateway", "local"] and s["active"] == target
+    assert [p["id"] for p in s["providers"] if p.get("api_key")] == [target]
+    shown = client.get("/api/settings").json()
+    client.put("/api/settings", json={"active": target, "providers": shown["providers"]})  # saved once from the page
+    assert config.provider_config(config.load()).api_key == KEY

@@ -27,7 +27,8 @@ if __name__ == "__main__":
         syn.render(clip, pan)
         _, url = serve(syn.Oracle(pan, noise=3.0))
         config.save({**config.DEFAULTS, "active": "demo", "prices": {"stand-in": [1, 5]}, "providers": [
-            {"id": "demo", "kind": "openai_compatible", "name": "Stand-in (demo)", "model": "stand-in", "base_url": url + "/v1"}]})
+            {"id": "demo", "kind": "openai_compatible", "name": "Stand-in (demo)", "model": "stand-in", "base_url": url + "/v1"},
+            *config.DEFAULTS["providers"]]})
         app = create_app()
         print(f"Demo at http://localhost:{PORT}  Open this file by path: {clip}", flush=True)
         uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")

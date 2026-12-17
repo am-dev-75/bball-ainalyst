@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import base64
+from urllib.parse import urlsplit
 
 import openai
 
 from .base import (BadOutput, InferenceProvider, InferenceRequest, InferenceResult,
-                   ProviderError, Usage, parse_json)
+                   ModelInfo, ProviderError, Usage, parse_json)
 
 
 def _data_url(jpeg: bytes) -> str:
@@ -63,13 +64,47 @@ class _OpenAIBase(InferenceProvider):
     def _send(self, request: InferenceRequest) -> tuple[str, Usage, str]:
         raise NotImplementedError
 
-    def list_models(self) -> list[str]:
+    def _not_an_api(self) -> ProviderError:
+        return ProviderError(f"{self.config.base_url or self.service} did not answer like an OpenAI-compatible API. "
+                             "Check the server address: it usually ends in /v1.")
+
+    def _check_key(self) -> None:
+        """For servers whose model list is public, so listing proves nothing about the key."""
+
+    def list_models(self) -> list[ModelInfo]:
         try:
-            return sorted(m.id for m in self.client.models.list())
+            self._check_key()
+            found = list(self.client.models.list())
         except openai.AuthenticationError as e:
             raise ProviderError(f"{self.service} rejected the API key.") from e
+        except openai.NotFoundError as e:
+            raise self._not_an_api() from e
+        except openai.APIConnectionError as e:
+            raise ProviderError(f"Could not reach {self.config.base_url or self.service}. Is it running, and is the address right?") from e
         except openai.OpenAIError as e:
             raise ProviderError(f"Could not list models: {e}") from e
+        except (AttributeError, TypeError, ValueError) as e:  # a web page instead of JSON
+            raise self._not_an_api() from e
+        return sorted((ModelInfo(m.id, _listed_price(m)) for m in found
+                       if _sees_images(m) and not m.id.endswith(":batch")), key=lambda m: m.id)
+
+
+def _sees_images(model) -> bool:
+    """False only when the server says the model cannot take images and answer in text."""
+    a = getattr(model, "architecture", None)
+    if not isinstance(a, dict):
+        return True
+    return "image" in a.get("input_modalities", ["image"]) and "text" in a.get("output_modalities", ["text"])
+
+
+def _listed_price(model) -> tuple[float, float] | None:
+    """OpenRouter lists USD per token. Negative values mean the price varies."""
+    p = getattr(model, "pricing", None)
+    try:
+        price = float(p["prompt"]) * 1e6, float(p["completion"]) * 1e6
+    except (TypeError, KeyError, ValueError):
+        return None
+    return (round(price[0], 4), round(price[1], 4)) if min(price) >= 0 else None
 
 
 class OpenAIProvider(_OpenAIBase):
@@ -111,6 +146,14 @@ class OpenAICompatibleProvider(_OpenAIBase):
     def default_key(self):
         return "not-needed"  # local servers ignore it, the SDK requires one
 
+    @property
+    def _openrouter(self) -> bool:
+        return urlsplit(self.config.base_url).hostname == "openrouter.ai"
+
+    def _check_key(self):
+        if self._openrouter:
+            self.client.get("/key", cast_to=object)
+
     def _send(self, request):
         import json
 
@@ -129,6 +172,9 @@ class OpenAICompatibleProvider(_OpenAIBase):
                 if "json_object" not in self._dropped:
                     extra["response_format"] = {"type": "json_object"}
             content.append({"type": "text", "text": prompt})
+            if self._openrouter:
+                # Otherwise it may pick a host that silently ignores the JSON schema.
+                extra["extra_body"] = {"provider": {"require_parameters": True}}
             try:
                 r = self.client.chat.completions.create(
                     model=self.config.model, max_tokens=request.max_tokens,
@@ -139,6 +185,13 @@ class OpenAICompatibleProvider(_OpenAIBase):
                 if self._retry_without(e, {"json_schema": words, "json_object": words}):
                     continue
                 raise
+            except openai.NotFoundError as e:
+                # OpenRouter: the model exists, but no host offers this kind of JSON output.
+                if self._openrouter and self._retry_without(e, {"json_schema": ("parameters",), "json_object": ("parameters",)}):
+                    continue
+                raise
+            if not hasattr(r, "choices"):
+                raise self._not_an_api()
             if not r.choices:
                 raise BadOutput("The server returned no answer.")
             usage = Usage(r.usage.prompt_tokens, r.usage.completion_tokens) if r.usage else Usage()

@@ -6,7 +6,7 @@ import re
 import anthropic
 
 from .base import (BadOutput, InferenceProvider, InferenceRequest, InferenceResult,
-                   ProviderError, Usage, parse_json)
+                   ModelInfo, ProviderError, Usage, parse_json)
 
 # These models accept up to 4784 visual tokens per image; older ones shrink above 1568.
 _HIGH_RES = re.compile(r"(fable|mythos|opus|sonnet|haiku)-[5-9]|opus-4-[78]")
@@ -84,9 +84,9 @@ class AnthropicProvider(InferenceProvider):
                     continue
                 raise
 
-    def list_models(self) -> list[str]:
+    def list_models(self) -> list[ModelInfo]:
         try:
-            return [m.id for m in self.client.models.list(limit=100)]
+            return [ModelInfo(m.id) for m in self.client.models.list(limit=100)]
         except anthropic.AuthenticationError as e:
             raise ProviderError("Anthropic rejected the API key.") from e
         except (anthropic.AnthropicError, TypeError) as e:
