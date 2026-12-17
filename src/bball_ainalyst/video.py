@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Video import and frame access. Every video is converted once to a constant frame
 rate H.264 proxy, so frame numbers, browser playback and analysis always agree."""
 from __future__ import annotations

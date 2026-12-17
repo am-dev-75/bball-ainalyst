@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Settings and API keys. Keys live in the user's config folder, never in the project."""
 from __future__ import annotations
 

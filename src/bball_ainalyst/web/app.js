@@ -1,3 +1,5 @@
+// Copyright 2026 Andrea Marson
+// SPDX-License-Identifier: Apache-2.0
 import {api, clock, dialog, guard, h, toast} from './lib.js'
 import {$, state, title} from './state.js'
 import {renderBelow} from './panels.js'

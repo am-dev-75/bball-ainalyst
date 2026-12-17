@@ -1,3 +1,5 @@
+// Copyright 2026 Andrea Marson
+// SPDX-License-Identifier: Apache-2.0
 // State shared by the page modules. view holds the live video page.
 export const state = {project: null, view: null, selected: new Set(), tab: 'players', setup: null, courts: null, at: null,
   show: {boxes: true, trails: true, court: false, loop: false}, pick: null, reopen: null}

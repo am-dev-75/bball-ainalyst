@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """The contract every inference backend implements.
 
 The rest of the app only knows this module. It sends images, a prompt and a JSON

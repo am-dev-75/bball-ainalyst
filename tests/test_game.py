@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """End to end on the synthetic game, through the real SDKs and HTTP."""
 import math
 

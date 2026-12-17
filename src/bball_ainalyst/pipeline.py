@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Runs an analysis: local motion maths, then the inference stages, then statistics."""
 from __future__ import annotations
 

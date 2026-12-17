@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """What the app asks the model: prompts and JSON schemas for each stage.
 
 Schemas stay within what both Anthropic and OpenAI strict modes accept: every

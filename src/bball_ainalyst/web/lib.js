@@ -1,3 +1,5 @@
+// Copyright 2026 Andrea Marson
+// SPDX-License-Identifier: Apache-2.0
 // Small DOM and API helpers. Text always goes in as text nodes, never as HTML:
 // names and descriptions come from a model that read them off the video.
 export function h(tag, attrs = {}, ...kids) {

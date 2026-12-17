@@ -106,3 +106,9 @@ an entry to `DEFAULTS` in `config.py`.
 ## Author
 Andrea Marson <am.dev.75@gmail.com>
 https://andreamarson.com
+
+## License
+
+Copyright 2026 Andrea Marson. Licensed under the [Apache License, Version 2.0](LICENSE): you may use, change and
+distribute this software, also commercially, as long as you keep the copyright and license notices and the
+[NOTICE](NOTICE) file, and state the files you changed. It comes without any warranty.

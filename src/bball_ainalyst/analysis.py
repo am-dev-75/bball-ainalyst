@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Derives everything the UI shows from raw results plus the user's corrections.
 No inference happens here, so edits take effect at once and cost nothing."""
 from __future__ import annotations

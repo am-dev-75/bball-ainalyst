@@ -1,3 +1,5 @@
+// Copyright 2026 Andrea Marson
+// SPDX-License-Identifier: Apache-2.0
 // Cost estimates. They are calculated by the local server: nothing is sent to the AI provider.
 import {api, guard, h} from './lib.js'
 import {state} from './state.js'

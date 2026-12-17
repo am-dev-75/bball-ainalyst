@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Writes the analysed part of a video as an MP4 with the graphics drawn in. Runs locally."""
 from __future__ import annotations
 

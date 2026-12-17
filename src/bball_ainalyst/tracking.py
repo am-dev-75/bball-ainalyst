@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Turns per-frame detections into player tracks at full frame rate."""
 from __future__ import annotations
 

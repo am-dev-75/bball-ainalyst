@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Shot list, event list and per-player statistics. None means "not measurable"."""
 from __future__ import annotations
 

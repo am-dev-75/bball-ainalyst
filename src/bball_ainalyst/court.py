@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Court geometry and camera calibration.
 
 Court coordinates are metres: x along the length (0 = left baseline), y from the

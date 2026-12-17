@@ -1,3 +1,5 @@
+// Copyright 2026 Andrea Marson
+// SPDX-License-Identifier: Apache-2.0
 // The video with its overlay, the live court map, playback controls and timeline.
 import {api, clock, h, s, toast} from './lib.js'
 import {courtSvg, halfInUse} from './court.js'

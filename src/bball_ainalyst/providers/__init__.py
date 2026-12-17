@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 from .anthropic_provider import AnthropicProvider
 from .base import (BadOutput, Image, InferenceProvider, InferenceRequest, InferenceResult,
                    ModelInfo, ProviderConfig, ProviderError, Usage)

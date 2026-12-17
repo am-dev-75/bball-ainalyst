@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Local motion maths (plain OpenCV, no model): camera movement, the ball's arcs
 between the frames sent for inference, and carrying player boxes across them."""
 from __future__ import annotations

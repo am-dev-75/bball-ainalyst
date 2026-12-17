@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Local web server: the API behind the UI, plus background jobs."""
 from __future__ import annotations
 

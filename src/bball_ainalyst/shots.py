@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Finds shot attempts from the ball's arcs and measures them."""
 from __future__ import annotations
 

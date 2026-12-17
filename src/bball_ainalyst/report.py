@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """A coaching report as one self-contained page: opens in any browser, prints to paper or PDF."""
 from __future__ import annotations
 

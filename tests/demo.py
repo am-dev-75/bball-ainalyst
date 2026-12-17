@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Run the app on a computer-drawn game with a stand-in AI provider: no key, no cost.
 
     uv run python tests/demo.py

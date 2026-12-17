@@ -1,3 +1,5 @@
+// Copyright 2026 Andrea Marson
+// SPDX-License-Identifier: Apache-2.0
 import {s} from './lib.js'
 
 // Court drawings. y points away from the camera, so it is flipped on screen:

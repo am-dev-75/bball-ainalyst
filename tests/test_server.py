@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """The API behind the UI, driven the way the browser drives it."""
 import json
 import os

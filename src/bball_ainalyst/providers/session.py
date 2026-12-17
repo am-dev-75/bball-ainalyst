@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Runs requests for one analysis: caching, validation, cost tracking, cancellation."""
 from __future__ import annotations
 

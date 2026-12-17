@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """Transparent grades. Each part is a 0-100 score from measured numbers, pulled
 towards 70 when there is little evidence. Parts without evidence are left out."""
 from __future__ import annotations

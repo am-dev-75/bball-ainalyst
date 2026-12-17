@@ -1,3 +1,5 @@
+// Copyright 2026 Andrea Marson
+// SPDX-License-Identifier: Apache-2.0
 // Everything below the video: players, shots, events and court setup.
 import {api, clock, dialog, guard, h, s, toast, val, words} from './lib.js'
 import {courtSvg, shotChart} from './court.js'

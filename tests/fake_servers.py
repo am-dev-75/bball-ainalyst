@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """HTTP servers that speak the real Anthropic and OpenAI wire formats."""
 from __future__ import annotations
 

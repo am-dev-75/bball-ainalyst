@@ -1,3 +1,5 @@
+# Copyright 2026 Andrea Marson
+# SPDX-License-Identifier: Apache-2.0
 """A rendered 2-on-2 game whose every number is known, and an oracle that answers
 the app's prompts from that truth, the way a perfect model would."""
 from __future__ import annotations
