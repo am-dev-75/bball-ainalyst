@@ -1,0 +1,103 @@
+"""Runs requests for one analysis: caching, validation, cost tracking, cancellation."""
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from pathlib import Path
+
+import jsonschema
+
+from .base import BadOutput, InferenceProvider, InferenceRequest, ProviderError, Usage
+
+# USD per million tokens (input, output), from the providers' price pages, December 2026.
+# Override or extend in Settings; a model without a price shows tokens only.
+PRICES = {
+    "claude-fable-5-2": (8, 40), "claude-opus-5-5": (4, 20), "claude-opus-5": (5, 25),
+    "claude-sonnet-5-5": (2, 10), "claude-sonnet-5": (2, 10), "claude-haiku-5-5": (0.10, 0.50),
+    "claude-haiku-4-5": (1, 5),
+    "gpt-6.3-astra": (8, 40), "gpt-6.2-sol": (2, 10), "gpt-6.1-terra": (1, 5), "gpt-6-luna": (0.10, 0.50),
+}
+
+
+class Cancelled(Exception):
+    pass
+
+
+class BudgetExceeded(ProviderError):
+    pass
+
+
+def price_for(model: str, overrides: dict | None = None) -> tuple[float, float] | None:
+    table = {**PRICES, **{k: tuple(v) for k, v in (overrides or {}).items()}}
+    return table.get(model)
+
+
+def cost(usage: Usage, price) -> float | None:
+    if price is None:
+        return None
+    return (usage.input_tokens * price[0] + usage.output_tokens * price[1]) / 1e6
+
+
+class InferenceSession:
+    def __init__(self, provider: InferenceProvider, cache_dir: Path, price=None,
+                 max_cost: float | None = None, cancel: threading.Event | None = None):
+        self.provider, self.cache_dir, self.price, self.max_cost = provider, cache_dir, price, max_cost
+        self.cancel = cancel or threading.Event()
+        self.usage, self.calls, self.cached = Usage(), 0, 0
+        self._lock = threading.Lock()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+    def summary(self) -> dict:
+        return {"input_tokens": self.usage.input_tokens, "output_tokens": self.usage.output_tokens,
+                "calls": self.calls, "cached_calls": self.cached, "cost_usd": cost(self.usage, self.price),
+                "provider": self.provider.config.name, "model": self.provider.config.model}
+
+    def _key(self, r: InferenceRequest) -> str:
+        c = self.provider.config
+        h = hashlib.sha256(json.dumps([c.kind, c.base_url, c.model, c.coords, r.stage, r.system, r.prompt,
+                                       r.schema, r.effort], sort_keys=True).encode())
+        for img in r.images:
+            h.update(img.label.encode() + b"\0" + hashlib.sha256(img.jpeg).digest())
+        return h.hexdigest()
+
+    def _bill(self, usage: Usage) -> None:
+        with self._lock:
+            self.usage.input_tokens += usage.input_tokens
+            self.usage.output_tokens += usage.output_tokens
+            self.calls += 1
+
+    def infer(self, request: InferenceRequest) -> dict:
+        path = self.cache_dir / f"{self._key(request)}.json"
+        if path.exists():
+            with self._lock:
+                self.cached += 1
+            return json.loads(path.read_text("utf-8"))
+        original, error = request.prompt, None
+        for _ in range(2):  # one corrective retry when the JSON is unusable
+            if self.cancel.is_set():
+                raise Cancelled
+            spent = cost(self.usage, self.price)
+            if self.max_cost and spent is not None and spent >= self.max_cost:
+                raise BudgetExceeded(f"Stopped at the ${self.max_cost:.2f} spending limit (about ${spent:.2f} used). "
+                                     "Finished requests are cached, so a new run continues from here.")
+            if error:
+                request = InferenceRequest(**{**request.__dict__, "prompt":
+                                              f"{original}\n\nYour previous answer was rejected: {error}"})
+            try:
+                result = self.provider.infer(request)
+            except BadOutput as e:
+                self._bill(e.usage)
+                error = str(e)
+                continue
+            self._bill(result.usage)
+            try:
+                jsonschema.validate(result.data, request.schema)
+            except jsonschema.ValidationError as e:
+                error = e.message[:300]
+                continue
+            tmp = path.with_suffix(f".{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(result.data), "utf-8")
+            tmp.replace(path)
+            return result.data
+        raise ProviderError(f"The model returned an unusable answer twice ({request.stage}): {error}")

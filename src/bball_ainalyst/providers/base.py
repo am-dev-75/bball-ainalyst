@@ -1,0 +1,111 @@
+"""The contract every inference backend implements.
+
+The rest of the app only knows this module. It sends images, a prompt and a JSON
+schema, and gets parsed JSON back. To add a backend, subclass InferenceProvider
+and register it in providers/__init__.py.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Image:
+    jpeg: bytes
+    label: str = ""  # sent as text right before the image
+
+
+@dataclass
+class InferenceRequest:
+    stage: str  # setup | track | shot | events | report
+    system: str
+    prompt: str
+    schema: dict
+    images: list[Image] = field(default_factory=list)
+    effort: str = "low"
+    max_tokens: int = 16000
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+@dataclass
+class InferenceResult:
+    data: dict
+    usage: Usage
+    model: str
+
+
+class ProviderError(RuntimeError):
+    """A failure worth showing to the user as is."""
+
+
+class BadOutput(ProviderError):
+    """The model answered, but not with usable JSON. Carries usage: it was billed."""
+
+    def __init__(self, message: str, usage: Usage | None = None):
+        super().__init__(message)
+        self.usage = usage or Usage()
+
+
+@dataclass
+class ProviderConfig:
+    id: str
+    kind: str
+    name: str
+    model: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    coords: str = "pixel"  # pixel | norm1000 (Qwen-VL, Gemini style)
+    concurrency: int = 4
+
+
+class InferenceProvider(ABC):
+    def __init__(self, config: ProviderConfig):
+        self.config = config
+
+    @abstractmethod
+    def infer(self, request: InferenceRequest) -> InferenceResult: ...
+
+    @abstractmethod
+    def list_models(self) -> list[str]: ...
+
+    # Image sizing. Boxes come back in the pixels the model saw, so images must be
+    # sent at a size the service will not shrink behind our back.
+    patch = 28
+    token_factor = 1.0
+
+    def max_image_tokens(self) -> int:
+        return 1568
+
+    def image_tokens(self, w: int, h: int) -> int:
+        return math.ceil(math.ceil(w / self.patch) * math.ceil(h / self.patch) * self.token_factor)
+
+    def fit_size(self, w: int, h: int, max_edge: int) -> tuple[int, int]:
+        scale = min(1.0, max_edge / max(w, h))
+        while True:
+            fw, fh = max(1, round(w * scale)), max(1, round(h * scale))
+            patches = math.ceil(fw / self.patch) * math.ceil(fh / self.patch)
+            if patches <= self.max_image_tokens():
+                return fw, fh
+            scale *= 0.985
+
+
+def parse_json(text: str) -> dict:
+    """Parse model text as a JSON object, tolerating code fences and preambles."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    if fenced:
+        text = fenced.group(1)
+    start = text.find("{")
+    if start < 0:
+        raise ValueError("no JSON object in the reply")
+    obj, _ = json.JSONDecoder().raw_decode(text[start:])
+    return obj

@@ -1,0 +1,173 @@
+import {api, clock, dialog, guard, h, toast} from './lib.js'
+import {$, state} from './state.js'
+import {renderBelow} from './panels.js'
+import {buildView} from './view.js'
+
+let pollTimer = null
+
+addEventListener('hashchange', route)
+async function route() {
+  clearTimeout(pollTimer)
+  state.view?.stop()
+  state.view = null
+  const id = location.hash.slice(1)
+  try { id ? await openProject(id) : await home() } catch (e) { toast(e.message); if (id) location.hash = '' }
+}
+const settingsButton = () => h('button', {onclick: guard(openSettings)}, 'Settings')
+
+// ---------- home ----------
+async function home() {
+  state.project = null
+  $('top').replaceChildren(h('h1', {class: 'grow'}, 'Bball AInalyst'), settingsButton())
+  const list = h('div'), file = h('input', {type: 'file', accept: 'video/*,.mkv,.mts,.ts', hidden: true, onchange: () => file.files[0] && upload(file.files[0])})
+  const path = h('input', {class: 'grow', placeholder: '/path/to/video.mp4', 'aria-label': 'Path of a video on this computer'})
+  const drop = h('div', {class: 'drop'}, h('h2', {}, 'Drop a game or training video here'),
+    h('p', {class: 'muted'}, 'It is converted and stored on this computer. Nothing is sent anywhere until you start an analysis.'),
+    h('button', {class: 'primary', onclick: () => file.click()}, 'Choose a video'), file)
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over') }
+  drop.ondragleave = () => drop.classList.remove('over')
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); e.dataTransfer.files[0] && upload(e.dataTransfer.files[0]) }
+  $('main').replaceChildren(h('div', {class: 'home'}, drop,
+    h('form', {class: 'row', onsubmit: guard(async e => { e.preventDefault(); location.hash = (await api('POST', '/projects/open', {path: path.value})).id })},
+      h('span', {class: 'muted'}, 'Or open a file by path'), path, h('button', {}, 'Open')),
+    h('section', {class: 'panel'}, h('h2', {}, 'Videos'), list)))
+  const projects = await api('GET', '/projects')
+  if (!projects.length) list.append(h('p', {class: 'muted', style: 'margin-top:8px'}, 'No videos yet.'))
+  for (const p of projects) list.append(h('div', {class: 'project'},
+    h('button', {class: 'open', onclick: () => location.hash = p.id}, h('b', {}, p.name), h('div', {class: 'muted small'},
+      `${p.video ? clock(p.video.duration) : p.job?.error ? 'could not be read' : 'preparing'} · ${p.analysed ? 'analysed' : 'not analysed'} · ${new Date(p.created * 1000).toLocaleDateString()}`)),
+    h('button', {class: 'quiet', 'aria-label': `Delete ${p.name}`, onclick: guard(async () => {
+      if (confirm(`Delete "${p.name}" and its analysis from the app? Your original video file is not touched.`)) { await api('DELETE', `/projects/${p.id}`); home() }
+    })}, 'Delete')))
+}
+
+function upload(file) {
+  const bar = h('progress', {max: 1, value: 0})
+  dialog(h('div', {class: 'stack'}, h('h2', {}, `Importing ${file.name}`), bar))
+  const x = new XMLHttpRequest()
+  x.open('POST', `/api/projects/upload?name=${encodeURIComponent(file.name)}`)
+  x.upload.onprogress = e => bar.value = e.loaded / e.total
+  x.onloadend = () => {
+    $('dialog').close()
+    if (x.status === 200) location.hash = JSON.parse(x.responseText).id
+    else toast('The import failed.')
+  }
+  x.send(file)
+}
+
+// ---------- settings ----------
+async function openSettings() {
+  const cfg = await api('GET', '/settings')
+  const active = h('select', {}, cfg.providers.map(p => h('option', {value: p.id, selected: p.id === cfg.active}, p.name)))
+  const readers = []
+  const blocks = cfg.providers.map(p => {
+    const compatible = p.kind === 'openai_compatible', models = h('datalist', {id: `models-${p.id}`})
+    const key = h('input', {type: 'password', autocomplete: 'off', placeholder: p.key_source ? `In use: ${p.key_source}` : compatible ? 'Often not needed' : 'Paste your key'})
+    const model = h('input', {value: p.model || '', list: `models-${p.id}`, placeholder: 'Model name'})
+    const url = h('input', {value: p.base_url || '', placeholder: compatible ? 'http://localhost:11434/v1' : 'Default'})
+    const coords = h('select', {}, h('option', {value: 'pixel', selected: p.coords !== 'norm1000'}, 'Pixels'), h('option', {value: 'norm1000', selected: p.coords === 'norm1000'}, '0–1000 (Qwen-VL, Gemini)'))
+    const parallel = h('input', {type: 'number', min: '1', max: '16', value: String(p.concurrency || 4)}), forget = h('input', {type: 'checkbox'})
+    readers.push(() => ({id: p.id, kind: p.kind, name: p.name, model: model.value.trim(), base_url: url.value.trim(), coords: coords.value, concurrency: +parallel.value,
+      ...(key.value ? {api_key: key.value.trim()} : forget.checked && {api_key: ''})}))
+    return h('fieldset', {}, h('legend', {}, p.name),
+      h('div', {class: 'two'}, h('label', {}, 'API key', key), h('label', {}, 'Model', model, models)),
+      h('div', {class: 'two'}, h('label', {}, 'Server address', url), h('label', {}, 'Coordinates used', coords), h('label', {}, 'Parallel requests', parallel)),
+      h('div', {class: 'row'}, h('button', {type: 'button', onclick: guard(async () => {
+        await save()
+        const found = (await api('GET', `/providers/${p.id}/models`)).models
+        models.replaceChildren(...found.map(x => h('option', {value: x})))
+        toast(`Connected to ${p.name}: ${found.length} model${found.length === 1 ? '' : 's'} available in the Model box.`)
+      })}, 'Save, test and list models'), p.key_source === 'saved' && h('label', {class: 'inline'}, forget, 'Remove saved key')))
+  })
+  const number = (key, o) => [key, h('input', {type: 'number', value: String(cfg[key]), ...o})]
+  const g = Object.fromEntries([number('sample_fps', {step: '.5', min: '.5', max: '10'}), number('frames_per_request', {min: '1', max: '20'}), number('image_edge', {step: 'any', min: '512', max: '2560'}), number('max_cost', {step: 'any', min: '0'})])
+  const save = () => api('PUT', '/settings', {active: active.value, providers: readers.map(f => f()), ...Object.fromEntries(Object.entries(g).map(([k, e]) => [k, +e.value]))})
+  const d = dialog(h('form', {onsubmit: guard(async e => { e.preventDefault(); await save(); d.close(); toast('Settings saved.') })},
+    h('h2', {}, 'Settings'), h('label', {}, 'Analyse with', active), blocks,
+    h('fieldset', {}, h('legend', {}, 'Analysis'), h('div', {class: 'two'},
+      h('label', {}, 'Frames sent per second', g.sample_fps), h('label', {}, 'Frames per request', g.frames_per_request),
+      h('label', {}, 'Frame size (long edge, px)', g.image_edge), h('label', {}, 'Spending limit per run (USD, 0 = none)', g.max_cost)),
+      h('p', {class: 'muted small'}, 'More frames per second follow fast play better and cost proportionally more. The limit needs a known model price, and requests already under way can slightly exceed it.')),
+    h('p', {class: 'muted small'}, 'Keys are stored in a file only your user account can read, and are sent only to the provider they belong to.'),
+    h('div', {class: 'row'}, h('button', {class: 'primary'}, 'Save'), h('button', {type: 'button', onclick: () => d.close()}, 'Close'))))
+}
+
+// ---------- project ----------
+async function openProject(id, keep = false) {
+  const p = await api('GET', `/projects/${id}`)
+  state.courts ||= await api('GET', '/courts')
+  state.project = p
+  state.setup = null
+  if (!keep) Object.assign(state, {selected: new Set(), tab: 'players'})
+  const r = p.result, busy = !!p.job && !p.job.done
+  if (r?.players.length && !keep) state.selected.add([...r.players].sort((a, b) => b.stats.fg.attempts - a.stats.fg.attempts || b.stats.time_visible - a.stats.time_visible)[0].id)
+  $('top').replaceChildren(h('button', {class: 'quiet', onclick: () => location.hash = ''}, '← Videos'), h('h1', {class: 'grow'}, p.name),
+    ...(r ? [h('a', {href: `/api/projects/${id}/export.csv`}, 'Export CSV'), h('a', {href: `/api/projects/${id}/export.json`}, 'Export JSON')] : []),
+    ...(p.video ? [h('button', {class: 'primary', disabled: busy, onclick: guard(openAnalyze)}, r ? 'Analyse again' : 'Analyse')] : []), settingsButton())
+  const jobBox = h('div')
+  state.view?.stop()
+  state.view = p.video ? buildView(p) : null
+  $('main').replaceChildren(jobBox, ...(state.view ? [state.view.root] : []))
+  renderBelow()
+  showJob(jobBox, p.job)
+  if (busy) poll(id, jobBox)
+}
+state.reopen = openProject
+
+function showJob(box, job) {
+  if (!job || (job.done && !job.error)) return box.replaceChildren()
+  if (job.done) return box.replaceChildren(h('p', {class: 'note error', style: 'margin-bottom:12px'}, job.error))
+  const u = job.usage
+  box.replaceChildren(h('section', {class: 'panel stack', style: 'margin-bottom:12px'},
+    h('div', {class: 'row'}, h('b', {class: 'grow'}, job.stage), u && h('span', {class: 'muted num'},
+      `${u.calls} requests${u.cached_calls ? `, ${u.cached_calls} from cache` : ''}${u.cost_usd != null ? ` · about $${u.cost_usd.toFixed(2)}` : ''}`),
+      job.kind === 'analysis' && h('button', {onclick: guard(() => api('POST', `/projects/${state.project.id}/cancel`))}, 'Stop')),
+    h('progress', {max: 1, value: job.fraction})))
+}
+
+function poll(id, box) {
+  clearTimeout(pollTimer)
+  pollTimer = setTimeout(async () => {
+    if (location.hash.slice(1) !== id) return
+    try {
+      const job = await api('GET', `/projects/${id}/job`)
+      if (location.hash.slice(1) !== id) return
+      if (!job || job.done) return await openProject(id)
+      showJob(box, job)
+    } catch (e) { toast(e.message) }
+    poll(id, box)
+  }, 700)
+}
+
+async function openAnalyze() {
+  const p = state.project
+  const field = v => h('input', {type: 'number', step: 'any', min: '0', value: String(+v.toFixed(1))})
+  const from = field(p.range[0]), to = field(p.range[1]), info = h('div', {class: 'stack'}), go = h('button', {class: 'primary'}, 'Start analysis')
+  const here = input => h('button', {type: 'button', onclick: () => { input.value = state.view.video.currentTime.toFixed(1); refresh() }}, 'Use current position')
+  let n = 0
+  const refresh = async () => {
+    const k = ++n
+    try {
+      const e = await api('POST', `/projects/${p.id}/estimate`, {range: [+from.value, +to.value]})
+      if (k !== n) return
+      const [lo, hi] = e.cost_usd
+      const where = /\/\/(localhost|127\.|\[::1\])/.test(e.base_url) ? 'to the server on this computer' : `to ${e.base_url || e.provider} over the internet`
+      go.disabled = false
+      info.replaceChildren(h('p', {}, h('b', {}, lo == null ? 'Cost unknown for this model' : `About $${lo.toFixed(2)} to $${hi.toFixed(2)}`),
+        ` · ${e.frames} frames · about ${e.requests} requests · ${e.model}`),
+        h('p', {class: 'muted small'}, `A rough estimate: it grows with the number of players and how much the model reasons.${lo != null && e.max_cost ? ` The run stops at $${e.max_cost.toFixed(2)}.` : ''}`),
+        h('p', {class: 'note small'}, `Still frames from this part of the video, with the people in it, are sent ${where}.`))
+    } catch (err) { if (k === n) { go.disabled = true; info.replaceChildren(h('p', {class: 'note error'}, err.message)) } }
+  }
+  from.oninput = to.oninput = refresh
+  const d = dialog(h('form', {onsubmit: guard(async e => {
+    e.preventDefault()
+    await api('POST', `/projects/${p.id}/analyze`, {range: [+from.value, +to.value]})
+    d.close()
+    await openProject(p.id)
+  })}, h('h2', {}, 'Analyse'), h('div', {class: 'two'}, h('label', {}, 'From (seconds)', from, here(from)), h('label', {}, 'To (seconds)', to, here(to))), info,
+    h('div', {class: 'row'}, go, h('button', {type: 'button', onclick: () => d.close()}, 'Cancel'))))
+  refresh()
+}
+
+route()

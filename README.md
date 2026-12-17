@@ -1,0 +1,84 @@
+# Bball AInalyst
+
+Turns a basketball video into player tracking, a live court map, shots, key moments, grades and detailed
+stats for the players you select. It runs on Linux, macOS and Windows as a local program with its interface in your browser.
+
+The looking is done by an AI model **you** choose: Anthropic, OpenAI, or any OpenAI-compatible server
+(Ollama, vLLM, LM Studio, LiteLLM, OpenRouter, a company gateway). No model is bundled or downloaded.
+Camera motion, ball flight, court geometry and all statistics are calculated on your computer.
+
+## Run it
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then in this folder:
+
+```bash
+uv run bball-ainalyst
+```
+
+It opens <http://localhost:8321>. `--port` and `--no-browser` are available. ffmpeg comes with the dependencies.
+
+To look around without a key or any cost, run the demo: a computer-drawn game with a stand-in for the AI.
+It shows the interface, not real accuracy.
+
+```bash
+uv run python tests/demo.py
+```
+
+## Connect an AI provider
+
+Open **Settings**, choose the provider, fill it in, and press **Save, test and list models**.
+
+| Provider | What to enter |
+|---|---|
+| Anthropic | An API key. Or leave it empty and use `ANTHROPIC_API_KEY` or an `ant auth login` sign-in. |
+| OpenAI | An API key. Or leave it empty and use `OPENAI_API_KEY`. |
+| Local or gateway | The server address ending in `/v1`, a model that accepts images, and a key if needed (`BBALL_API_KEY`). |
+
+*Coordinates used*: most models answer in pixels. Qwen-VL and Gemini models often use a 0–1000 scale; switch if boxes are
+clearly misplaced. Anthropic and OpenAI can also be pointed at a gateway with *Server address*.
+
+Saved keys go in a settings file in your user configuration folder (readable only by you on Linux and macOS), never in this project, and are
+not shown again in the browser.
+
+## Use it
+
+1. Drop in a video, or open it by path. Your original file is never changed.
+2. Press **Analyse**, choose a range (start with 20 to 60 seconds) and check the estimated cost.
+3. Select players by clicking them in the video, on the map or in the list. Select several to compare them.
+4. Correct what is wrong: rename, merge or remove players, change a shooter or result. Statistics update at once, at no cost.
+5. If the court lines do not sit on the real ones, open **Court setup**, mark the rim and a few floor points, and apply.
+6. Export CSV or JSON.
+
+Space plays and pauses; arrow keys step one frame, with Shift one second.
+
+## Cost and privacy
+
+- **Still frames of the chosen range, with the people in it, are sent to the provider you selected.** Get the consent you need,
+  especially for minors, or use a local server. The video file itself and the results stay on your computer.
+- Cost is estimated before you start, and a run stops at the spending limit in Settings (3 USD by default). Requests already
+  under way can slightly exceed it. The limit does not work for models whose price is unknown; add those under `prices` in the settings file
+  as `"model": [input, output]` in USD per million tokens. A coaching report is a separate small request outside that limit.
+- Answers are cached: repeating the same analysis, or continuing a stopped one, does not pay again for finished requests.
+
+## How far to trust it
+
+- The AI looks at 2 frames per second by default; motion in between is followed locally. Raise *Frames sent per second* for fast play.
+- Crowded play, look-alike jerseys and players leaving the view can swap identities. Merge players to repair this.
+- Positions, distances and speeds need a visible court and rim. Without them those numbers stay empty instead of being guessed.
+- Shot angles come from the ball's path in a single camera, assuming it flies in the plane from shooter to rim. Arcs that do
+  not behave like gravity are discarded.
+- Shots marked **check** are ones where the AI and the measured ball path disagree.
+- Grades are this app's own formulas (`grading.py`), not a standard. Every part shows its reason, and with little evidence it stays near 70.
+
+## Development
+
+```bash
+uv run pytest
+```
+
+The tests render a small game with known answers and run the whole app against local servers that imitate the Anthropic and
+OpenAI wire formats. They take several minutes and never contact a real provider.
+
+To add a provider, subclass `InferenceProvider` in `src/bball_ainalyst/providers/base.py` (two methods: `infer`, which takes
+images, a prompt and a JSON schema and returns JSON, and `list_models`), then register it in `providers/__init__.py` and add
+an entry to `DEFAULTS` in `config.py`.

@@ -1,0 +1,384 @@
+"""Local web server: the API behind the UI, plus background jobs."""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import shutil
+import threading
+import time
+import traceback
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from . import analysis, config, pipeline, video
+from .court import SPECS, landmarks
+from .providers import PROVIDERS, ProviderConfig, ProviderError, create_provider
+from .providers.session import Cancelled, InferenceSession, price_for
+
+WEB = Path(__file__).parent / "web"
+
+
+class Job:
+    def __init__(self, kind: str):
+        self.kind, self.stage, self.fraction = kind, "Starting", 0.0
+        self.error, self.done, self.cancel = "", False, threading.Event()
+        self.session: InferenceSession | None = None
+
+    def progress(self, stage: str, fraction: float):
+        self.stage, self.fraction = stage, fraction
+
+    def public(self) -> dict:
+        return {"kind": self.kind, "stage": self.stage, "fraction": round(self.fraction, 3), "error": self.error,
+                "done": self.done, "usage": self.session.summary() if self.session else None}
+
+
+class Store:
+    """One folder per project: proxy.mp4, project.json, raw.json, camera.npz."""
+
+    def __init__(self):
+        self.root = config.data_dir() / "projects"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        self.jobs: dict[str, Job] = {}
+        self.results: dict[str, dict] = {}
+
+    def folder(self, pid: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{12}", pid) or not (self.root / pid / "project.json").exists():
+            raise HTTPException(404, "Project not found")
+        return self.root / pid
+
+    def read(self, pid: str) -> dict:
+        return json.loads((self.folder(pid) / "project.json").read_text("utf-8"))
+
+    def write(self, pid: str, meta: dict) -> None:
+        path = self.root / pid / "project.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(meta, indent=1), "utf-8")
+        tmp.replace(path)
+
+    def change(self, pid: str, fn) -> dict:
+        with self.lock:
+            meta = self.read(pid)
+            fn(meta)
+            self.write(pid, meta)
+            return meta
+
+    def result(self, pid: str) -> dict | None:
+        with self.lock:
+            if pid not in self.results:
+                raw = pipeline.load_raw(self.folder(pid))
+                if raw is None:
+                    return None
+                self.results[pid] = analysis.build(raw, self.read(pid)["edits"])
+            return self.results[pid]
+
+    def busy(self, pid: str) -> bool:
+        j = self.jobs.get(pid)
+        return bool(j and not j.done)
+
+    def start(self, pid: str, kind: str, work) -> Job:
+        with self.lock:
+            if self.busy(pid):
+                raise HTTPException(409, "This video is already being processed")
+            job = self.jobs[pid] = Job(kind)
+
+        def run():
+            try:
+                work(job)
+            except Cancelled:
+                job.error = "Cancelled. Finished requests are cached, so a new run continues from here."
+            except (ProviderError, video.VideoError) as e:
+                job.error = str(e)
+            except Exception as e:
+                traceback.print_exc()
+                job.error = f"Unexpected error: {type(e).__name__}: {e}"
+            finally:
+                job.done = True
+
+        threading.Thread(target=run, daemon=True).start()
+        return job
+
+
+def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]")) -> FastAPI:
+    app, store = FastAPI(title="Bball AInalyst", docs_url=None, redoc_url=None, openapi_url=None), Store()
+    app.state.store = store
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        # Other web sites must not be able to drive this server through the browser.
+        host = re.sub(r":\d+$", "", request.headers.get("host", ""))
+        origin = request.headers.get("origin")
+        if "*" not in allowed_hosts and host not in allowed_hosts:
+            return JSONResponse({"detail": "Host not allowed"}, 403)
+        if origin and urlsplit(origin).netloc != request.headers.get("host"):
+            return JSONResponse({"detail": "Origin not allowed"}, 403)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    @app.exception_handler(ProviderError)
+    async def provider_error(_, e):
+        return JSONResponse({"detail": str(e)}, 400)
+
+    # --- settings ---
+
+    @app.get("/api/settings")
+    def get_settings():
+        return config.public(config.load())
+
+    @app.put("/api/settings")
+    def put_settings(patch: dict):
+        kinds = {p.get("kind") for p in patch.get("providers", [])}
+        if kinds - set(PROVIDERS):
+            raise HTTPException(400, "Unknown provider type")
+        limits = {"sample_fps": (0.5, 10), "frames_per_request": (1, 20), "image_edge": (512, 2560), "max_cost": (0, 1000)}
+        for k, (lo, hi) in limits.items():
+            if k in patch and not (isinstance(patch[k], (int, float)) and lo <= patch[k] <= hi):
+                raise HTTPException(400, f"{k} must be between {lo} and {hi}")
+        for p in patch.get("providers", []):
+            p["concurrency"] = min(16, max(1, int(p.get("concurrency") or 1)))
+            if p.get("base_url") and urlsplit(p["base_url"]).scheme not in ("http", "https"):
+                raise HTTPException(400, "The server address must start with http:// or https://")
+        return config.public(config.update(patch))
+
+    @app.get("/api/providers/{provider_id}/models")
+    def models(provider_id: str):
+        try:
+            c = config.provider_config(config.load(), provider_id)
+        except KeyError:
+            raise HTTPException(404, "Provider not found")
+        return {"models": PROVIDERS[c.kind](ProviderConfig(**{**c.__dict__, "model": c.model or "-"})).list_models()}
+
+    # --- projects ---
+
+    def summary(meta: dict) -> dict:
+        job = store.jobs.get(meta["id"])
+        return {**{k: meta[k] for k in ("id", "name", "created", "video")},
+                "analysed": (store.root / meta["id"] / "raw.json").exists(), "job": job.public() if job else None}
+
+    @app.get("/api/projects")
+    def projects():
+        metas = [json.loads(p.read_text("utf-8")) for p in store.root.glob("*/project.json")]
+        return [summary(m) for m in sorted(metas, key=lambda m: -m["created"])]
+
+    def create(name: str) -> tuple[str, Path]:
+        pid = uuid.uuid4().hex[:12]
+        folder = store.root / pid
+        folder.mkdir()
+        store.write(pid, {"id": pid, "name": name, "created": time.time(), "video": None, "range": None,
+                          "edits": {}, "reports": {}, "runs": []})
+        return pid, folder
+
+    def convert(pid: str, src: Path, remove: bool):
+        def work(job: Job):
+            try:
+                info = video.make_proxy(src, store.root / pid / "proxy.mp4", lambda f: job.progress("Preparing video", f))
+            finally:
+                if remove:
+                    src.unlink(missing_ok=True)
+            v = {"width": info.width, "height": info.height, "fps": info.fps, "frames": info.frames,
+                 "duration": round(info.duration, 2)}
+            store.change(pid, lambda m: m.update(video=v, range=[0, round(min(info.duration, 60), 2)]))
+
+        store.start(pid, "import", work)
+
+    @app.post("/api/projects/upload")
+    async def upload(request: Request, name: str):
+        pid, folder = create(Path(name).name[:120] or "Video")
+        dst = folder / "upload.bin"
+        with dst.open("wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+        convert(pid, dst, True)
+        return summary(store.read(pid))
+
+    @app.post("/api/projects/open")
+    def open_path(body: dict):
+        src = Path(str(body.get("path", "")).strip().strip('"')).expanduser()
+        if not src.is_file():
+            raise HTTPException(400, "No file at that path")
+        pid, _ = create(src.name)
+        convert(pid, src, False)
+        return summary(store.read(pid))
+
+    @app.delete("/api/projects/{pid}")
+    def delete(pid: str):
+        folder = store.folder(pid)
+        if store.busy(pid):
+            raise HTTPException(409, "Stop the running job first")
+        shutil.rmtree(folder)
+        store.results.pop(pid, None)
+        store.jobs.pop(pid, None)
+        return {"ok": True}
+
+    @app.get("/api/projects/{pid}")
+    def project(pid: str):
+        meta = store.read(pid)
+        return {**summary(meta), "range": meta["range"], "reports": meta["reports"],
+                "edited_players": list(meta["edits"].get("players", {})),
+                "run": meta["runs"][-1] if meta["runs"] else None,
+                "result": store.result(pid) if meta["video"] else None}
+
+    @app.get("/api/projects/{pid}/job")
+    def job_status(pid: str):
+        store.folder(pid)
+        j = store.jobs.get(pid)
+        return j.public() if j else None
+
+    @app.get("/api/projects/{pid}/video")
+    def get_video(pid: str):
+        return FileResponse(store.folder(pid) / "proxy.mp4", media_type="video/mp4")
+
+    @app.get("/api/courts")
+    def courts():
+        return {k: {"name": s.name, "length": s.length, "width": s.width,
+                    "landmarks": {n: p for n, p in landmarks(s).items() if not n.endswith("rim_center")},
+                    "lines": [[[float(x), float(y)] for x, y in l] for l in analysis.court_lines(s)]}
+                for k, s in SPECS.items()}
+
+    # --- analysis ---
+
+    def bounds(meta: dict, rng) -> tuple[int, int]:
+        v = meta["video"]
+        if not v:
+            raise HTTPException(409, "The video is still being prepared")
+        try:
+            t0, t1 = (float(x) for x in rng)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Choose a start and an end")
+        a, b = max(0, round(t0 * v["fps"])), min(v["frames"], round(t1 * v["fps"]))
+        if b - a < v["fps"]:
+            raise HTTPException(400, "Choose at least one second of video")
+        return a, b
+
+    def price(settings, model):
+        return price_for(model, settings["prices"])
+
+    @app.post("/api/projects/{pid}/estimate")
+    def estimate(pid: str, body: dict):
+        meta, s = store.read(pid), config.load()
+        a, b = bounds(meta, body.get("range"))
+        c = config.provider_config(s)
+        # Sizing needs no credentials, so a missing key does not hide the estimate.
+        provider = create_provider(ProviderConfig(**{**c.__dict__, "api_key": c.api_key or "estimate"}))
+        info = video.VideoInfo(meta["video"]["width"], meta["video"]["height"], meta["video"]["fps"], meta["video"]["frames"])
+        return {**pipeline.estimate(provider, info, a, b, s, price(s, c.model)), "provider": c.name, "model": c.model,
+                "base_url": c.base_url, "max_cost": s["max_cost"]}
+
+    @app.post("/api/projects/{pid}/analyze")
+    def analyze(pid: str, body: dict):
+        meta, s = store.read(pid), config.load()
+        a, b = bounds(meta, body.get("range"))
+        provider = create_provider(config.provider_config(s))
+        folder = store.folder(pid)
+
+        def work(job: Job):
+            job.session = InferenceSession(provider, config.data_dir() / "cache", price(s, provider.config.model),
+                                           s["max_cost"] or None, job.cancel)
+            raw = pipeline.Pipeline(folder / "proxy.mp4", job.session, s, a, b, meta["edits"], job.progress).run()
+            job.progress("Calculating statistics", 1)
+            with store.lock:
+                pipeline.save_raw(raw, folder)
+                store.results.pop(pid, None)
+                store.change(pid, lambda m: (m["runs"].append({"time": time.time(), **job.session.summary()}),
+                                             m.update(reports={}, range=[a / raw.fps, b / raw.fps])))
+                store.result(pid)
+
+        return store.start(pid, "analysis", work).public()
+
+    @app.post("/api/projects/{pid}/cancel")
+    def cancel(pid: str):
+        store.folder(pid)
+        if j := store.jobs.get(pid):
+            j.cancel.set()
+        return {"ok": True}
+
+    @app.patch("/api/projects/{pid}/edits")
+    def edit(pid: str, body: dict):
+        """Merge corrections: calibration, players[id], shots[key]. null resets an entry."""
+        if store.busy(pid):
+            raise HTTPException(409, "Wait for the analysis to finish")
+        if set(body) - {"calibration", "players", "shots"}:
+            raise HTTPException(400, "Unknown correction")
+        with store.lock:
+            before = store.read(pid)
+
+            def apply(meta):
+                e = meta["edits"]
+                if "calibration" in body:
+                    if body["calibration"] is None:
+                        e.pop("calibration", None)
+                    else:
+                        e["calibration"] = {**e.get("calibration", {}), **body["calibration"]}
+                for group in ("players", "shots"):
+                    for key, change in (body.get(group) or {}).items():
+                        if change is None:
+                            e.get(group, {}).pop(key, None)
+                        else:
+                            e.setdefault(group, {}).setdefault(key, {}).update(change)
+                meta["reports"] = {}
+
+            store.change(pid, apply)
+            store.results.pop(pid, None)
+            try:
+                return {"result": store.result(pid)}
+            except Exception as err:
+                store.write(pid, before)
+                store.results.pop(pid, None)
+                raise HTTPException(400, f"That correction could not be applied: {err}")
+
+    @app.get("/api/projects/{pid}/court-overlay")
+    def overlay(pid: str, frame: int):
+        raw = pipeline.load_raw(store.folder(pid))
+        if raw is None:
+            return {"lines": []}
+        return {"lines": analysis.Calibration(store.read(pid)["edits"], raw).grid(frame)}
+
+    @app.post("/api/projects/{pid}/players/{player}/report")
+    def report(pid: str, player: str):
+        result, s = store.result(pid), config.load()
+        if not result or player not in {p["id"] for p in result["players"]}:
+            raise HTTPException(404, "Player not found")
+        provider = create_provider(config.provider_config(s))
+        session = InferenceSession(provider, config.data_dir() / "cache", price(s, provider.config.model))
+        out = {**pipeline.player_report(session, result, player), "usage": session.summary()}
+        store.change(pid, lambda m: m["reports"].update({player: out}))
+        return out
+
+    @app.get("/api/projects/{pid}/export.{kind}")
+    def export(pid: str, kind: str):
+        result, name = store.result(pid), Path(store.read(pid)["name"]).stem
+        if not result:
+            raise HTTPException(404, "Nothing analysed yet")
+        safe = re.sub(r"[^\w.-]+", "_", name, flags=re.ASCII) or "analysis"
+        head = {"Content-Disposition": f'attachment; filename="{safe}.{kind}"'}
+        if kind == "json":
+            return Response(json.dumps(result, indent=1), media_type="application/json", headers=head)
+        if kind != "csv":
+            raise HTTPException(404, "Unknown format")
+        rows = []
+        for p in result["players"]:
+            row = {k: p[k] for k in ("id", "name", "number", "team")}
+            row.update(grade=p["grade"]["letter"], score=p["grade"]["score"])
+            for k, v in p["stats"].items():
+                if isinstance(v, dict) and set(v) == {"made", "attempts", "pct"}:
+                    row.update({f"{k}_{q}": x for q, x in v.items()})
+                elif not isinstance(v, dict):
+                    row[k] = v
+            rows.append({k: ("'" + v if isinstance(v, str) and v[:1] in "=+-@" else v) for k, v in row.items()})
+        out = io.StringIO()
+        if rows:
+            w = csv.DictWriter(out, rows[0].keys())
+            w.writeheader()
+            w.writerows(rows)
+        return Response("﻿" + out.getvalue(), media_type="text/csv", headers=head)
+
+    app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
+    return app

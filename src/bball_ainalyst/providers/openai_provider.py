@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import base64
+
+import openai
+
+from .base import (BadOutput, InferenceProvider, InferenceRequest, InferenceResult,
+                   ProviderError, Usage, parse_json)
+
+
+def _data_url(jpeg: bytes) -> str:
+    return "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+
+
+class _OpenAIBase(InferenceProvider):
+    patch = 32
+    token_factor = 1.2
+    service = "OpenAI"
+
+    def __init__(self, config):
+        super().__init__(config)
+        try:
+            self.client = openai.OpenAI(api_key=config.api_key or self.default_key(),
+                                        base_url=config.base_url or None,
+                                        max_retries=4, timeout=600.0)
+        except openai.OpenAIError as e:
+            raise ProviderError("No OpenAI API key. Add one in Settings or set OPENAI_API_KEY.") from e
+        self._dropped: set[str] = set()
+
+    def default_key(self) -> str | None:
+        return None  # the SDK then reads OPENAI_API_KEY
+
+    def max_image_tokens(self) -> int:
+        return 2500  # patches; the budget of detail=high, so no model shrinks the frame
+
+    def infer(self, request: InferenceRequest) -> InferenceResult:
+        try:
+            text, usage, model = self._send(request)
+        except openai.AuthenticationError as e:
+            raise ProviderError(f"{self.service} rejected the API key. Check it in Settings.") from e
+        except openai.NotFoundError as e:
+            raise ProviderError(f"{self.service} does not know the model '{self.config.model}'.") from e
+        except openai.RateLimitError as e:
+            raise ProviderError(f"{self.service} rate limit or quota reached: {e.message}") from e
+        except openai.APIStatusError as e:
+            raise ProviderError(f"{self.service} error {e.status_code}: {e.message}") from e
+        except openai.APIConnectionError as e:
+            raise ProviderError(f"Could not reach {self.config.base_url or self.service}.") from e
+        try:
+            return InferenceResult(parse_json(text), usage, model)
+        except ValueError as e:
+            raise BadOutput(f"The model did not return valid JSON: {e}", usage) from e
+
+    def _retry_without(self, error: openai.APIStatusError, options: dict[str, tuple[str, ...]]) -> bool:
+        """Drop the first optional feature the error complains about. True if one was dropped."""
+        text = str(error).lower()
+        for feature, words in options.items():
+            if feature not in self._dropped and any(w in text for w in words):
+                self._dropped.add(feature)
+                return True
+        return False
+
+    def _send(self, request: InferenceRequest) -> tuple[str, Usage, str]:
+        raise NotImplementedError
+
+    def list_models(self) -> list[str]:
+        try:
+            return sorted(m.id for m in self.client.models.list())
+        except openai.AuthenticationError as e:
+            raise ProviderError(f"{self.service} rejected the API key.") from e
+        except openai.OpenAIError as e:
+            raise ProviderError(f"Could not list models: {e}") from e
+
+
+class OpenAIProvider(_OpenAIBase):
+    """OpenAI Responses API."""
+
+    def _send(self, request):
+        while True:
+            detail = "high" if "original" in self._dropped else "original"
+            content: list[dict] = []
+            for img in request.images:
+                if img.label:
+                    content.append({"type": "input_text", "text": img.label})
+                content.append({"type": "input_image", "image_url": _data_url(img.jpeg), "detail": detail})
+            content.append({"type": "input_text", "text": request.prompt})
+            extra = {} if "effort" in self._dropped else {"reasoning": {"effort": request.effort}}
+            try:
+                r = self.client.responses.create(
+                    model=self.config.model, instructions=request.system, store=False,
+                    max_output_tokens=request.max_tokens,
+                    input=[{"role": "user", "content": content}],
+                    text={"format": {"type": "json_schema", "name": request.stage,
+                                     "strict": True, "schema": request.schema}}, **extra)
+            except openai.BadRequestError as e:
+                if self._retry_without(e, {"original": ("detail",), "effort": ("reasoning", "effort")}):
+                    continue
+                raise
+            usage = Usage(r.usage.input_tokens, r.usage.output_tokens) if r.usage else Usage()
+            if r.status == "incomplete":
+                raise BadOutput("The reply was cut off at the token limit. Use fewer frames per request.", usage)
+            return r.output_text, usage, r.model
+
+
+class OpenAICompatibleProvider(_OpenAIBase):
+    """Any server with an OpenAI-style /chat/completions endpoint: Ollama, vLLM,
+    LM Studio, llama.cpp, LiteLLM, OpenRouter and most AI gateways."""
+
+    service = "The inference server"
+
+    def default_key(self):
+        return "not-needed"  # local servers ignore it, the SDK requires one
+
+    def _send(self, request):
+        import json
+
+        while True:
+            content: list[dict] = []
+            for img in request.images:
+                if img.label:
+                    content.append({"type": "text", "text": img.label})
+                content.append({"type": "image_url", "image_url": {"url": _data_url(img.jpeg)}})
+            prompt, extra = request.prompt, {}
+            if "json_schema" not in self._dropped:
+                extra["response_format"] = {"type": "json_schema", "json_schema": {
+                    "name": request.stage, "strict": True, "schema": request.schema}}
+            else:
+                prompt += "\n\nReply with only a JSON object that matches this schema:\n" + json.dumps(request.schema)
+                if "json_object" not in self._dropped:
+                    extra["response_format"] = {"type": "json_object"}
+            content.append({"type": "text", "text": prompt})
+            try:
+                r = self.client.chat.completions.create(
+                    model=self.config.model, max_tokens=request.max_tokens,
+                    messages=[{"role": "system", "content": request.system},
+                              {"role": "user", "content": content}], **extra)
+            except (openai.BadRequestError, openai.UnprocessableEntityError) as e:
+                words = ("response_format", "json_schema", "schema", "json_object", "grammar", "format")
+                if self._retry_without(e, {"json_schema": words, "json_object": words}):
+                    continue
+                raise
+            if not r.choices:
+                raise BadOutput("The server returned no answer.")
+            usage = Usage(r.usage.prompt_tokens, r.usage.completion_tokens) if r.usage else Usage()
+            if r.choices[0].finish_reason == "length":
+                raise BadOutput("The reply was cut off at the token limit. Use fewer frames per request.", usage)
+            return r.choices[0].message.content or "", usage, r.model or self.config.model
