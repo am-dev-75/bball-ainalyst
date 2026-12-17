@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import analysis, config, pipeline, video
+from . import analysis, config, export as exporter, pipeline, video
 from .court import SPECS, landmarks
 from .providers import PROVIDERS, ProviderConfig, ProviderError, create_provider
 from .providers.session import Cancelled, InferenceSession, price_for
@@ -93,7 +93,8 @@ class Store:
             try:
                 work(job)
             except Cancelled:
-                job.error = "Cancelled. Finished requests are cached, so a new run continues from here."
+                job.error = "The video export was stopped." if kind == "video" else \
+                    "Cancelled. Finished requests are cached, so a new run continues from here."
             except (ProviderError, video.VideoError) as e:
                 job.error = str(e)
             except Exception as e:
@@ -227,12 +228,18 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
         store.jobs.pop(pid, None)
         return {"ok": True}
 
+    def spent(runs: list[dict]) -> dict:
+        known = [r["cost_usd"] for r in runs if r.get("cost_usd") is not None]
+        return {"runs": len(runs), "cost_usd": sum(known), "complete": len(known) == len(runs)}
+
     @app.get("/api/projects/{pid}")
     def project(pid: str):
         meta = store.read(pid)
         return {**summary(meta), "range": meta["range"], "reports": meta["reports"],
+                "video_export": (store.folder(pid) / "annotated.mp4").exists(),
                 "edited_players": list(meta["edits"].get("players", {})),
-                "run": meta["runs"][-1] if meta["runs"] else None,
+                "run": next((r for r in reversed(meta["runs"]) if r.get("finished", True)), None),
+                "spent": spent(meta["runs"]),
                 "result": store.result(pid) if meta["video"] else None}
 
     @app.get("/api/projects/{pid}/job")
@@ -289,13 +296,23 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
         def work(job: Job):
             job.session = InferenceSession(provider, config.data_dir() / "cache", price(s, provider.config.model),
                                            s["max_cost"] or None, job.cancel)
-            raw = pipeline.Pipeline(folder / "proxy.mp4", job.session, s, a, b, meta["edits"], job.progress).run()
+            began, finished = time.time(), False
+
+            def note(m):  # stopped runs cost money too
+                m["runs"].append({"time": time.time(), "seconds": round(time.time() - began), "finished": finished,
+                                  **job.session.summary()})
+
+            try:
+                raw = pipeline.Pipeline(folder / "proxy.mp4", job.session, s, a, b, meta["edits"], job.progress).run()
+                finished = True
+            finally:
+                store.change(pid, note)
             job.progress("Calculating statistics", 1)
             with store.lock:
                 pipeline.save_raw(raw, folder)
+                (folder / "annotated.mp4").unlink(missing_ok=True)  # it shows the old results
                 store.results.pop(pid, None)
-                store.change(pid, lambda m: (m["runs"].append({"time": time.time(), **job.session.summary()}),
-                                             m.update(reports={}, range=[a / raw.fps, b / raw.fps])))
+                store.change(pid, lambda m: m.update(reports={}, range=[a / raw.fps, b / raw.fps]))
                 store.result(pid)
 
         return store.start(pid, "analysis", work).public()
@@ -335,7 +352,9 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
             store.change(pid, apply)
             store.results.pop(pid, None)
             try:
-                return {"result": store.result(pid)}
+                result = store.result(pid)
+                (store.folder(pid) / "annotated.mp4").unlink(missing_ok=True)  # it shows the old results
+                return {"result": result}
             except Exception as err:
                 store.write(pid, before)
                 store.results.pop(pid, None)
@@ -358,6 +377,34 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
         out = {**pipeline.player_report(session, result, player), "usage": session.summary()}
         store.change(pid, lambda m: m["reports"].update({player: out}))
         return out
+
+    @app.post("/api/projects/{pid}/video-export")
+    def export_video(pid: str, body: dict):
+        result, folder = store.result(pid), store.folder(pid)
+        if not result:
+            raise HTTPException(404, "Nothing analysed yet")
+        options = {k for k in exporter.OPTIONS if body.get(k)}
+        if not options:
+            raise HTTPException(400, "Choose at least one thing to draw")
+        highlight = {str(p) for p in body.get("highlight", [])}
+        cal = analysis.Calibration(store.read(pid)["edits"], pipeline.load_raw(folder))
+
+        def work(job: Job):
+            def check():
+                if job.cancel.is_set():
+                    raise Cancelled
+            job.progress("Drawing the video", 0)
+            exporter.render(folder / "proxy.mp4", result, options, highlight, cal.grid, folder / "annotated.mp4",
+                            lambda f: job.progress("Drawing the video", f), check)
+
+        return store.start(pid, "video", work).public()
+
+    @app.get("/api/projects/{pid}/export.mp4")
+    def download_video(pid: str):
+        path = store.folder(pid) / "annotated.mp4"
+        if not path.exists():
+            raise HTTPException(404, "Export the video first")
+        return FileResponse(path, media_type="video/mp4", filename=Path(store.read(pid)["name"]).stem + "_analysed.mp4")
 
     @app.get("/api/projects/{pid}/export.{kind}")
     def export(pid: str, kind: str):

@@ -210,7 +210,9 @@ class OpenAICompatibleProvider(_OpenAIBase):
             for chunk in stream:
                 any_chunk, model = True, chunk.model or model
                 if chunk.usage:
-                    usage = Usage(chunk.usage.prompt_tokens or 0, chunk.usage.completion_tokens or 0)
+                    charged = getattr(chunk.usage, "cost", None) if self._openrouter else None
+                    usage = Usage(chunk.usage.prompt_tokens or 0, chunk.usage.completion_tokens or 0,
+                                  float(charged) if isinstance(charged, (int, float)) else None)
                 received = 0
                 for choice in chunk.choices or []:
                     finish = choice.finish_reason or finish

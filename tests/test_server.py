@@ -1,5 +1,7 @@
 """The API behind the UI, driven the way the browser drives it."""
 import json
+import os
+import shutil
 import time
 
 import pytest
@@ -7,7 +9,7 @@ import synthetic as syn
 from fake_servers import serve
 from fastapi.testclient import TestClient
 
-from bball_ainalyst import config
+from bball_ainalyst import config, video
 from bball_ainalyst.server import create_app
 
 KEY = "sk-secret-test-value"
@@ -96,7 +98,10 @@ def test_whole_flow(client, tmp_path):
     total = job["usage"]["calls"] + job["usage"]["cached_calls"]
     assert abs(total - guess["requests"]) <= 0.4 * total
 
-    result = client.get(base).json()["result"]
+    page = client.get(base).json()
+    assert page["run"]["cost_usd"] == pytest.approx(job["usage"]["cost_usd"]) and page["run"]["cost_source"] == "list_price"
+    assert page["spent"]["runs"] == 2 and page["spent"]["cost_usd"] > page["run"]["cost_usd"]  # the stopped run counts
+    result = page["result"]
     p2 = next(p for p in result["players"] if p["id"] == "P2")
     assert p2["stats"]["points"] == 5
     assert client.get(f"{base}/court-overlay?frame=10").json()["lines"]
@@ -115,6 +120,26 @@ def test_whole_flow(client, tmp_path):
     assert next(p for p in client.get(base).json()["result"]["players"] if p["id"] == "P2")["stats"]["points"] == 5
     assert client.patch(f"{base}/edits", json={"calibration": {"court": "moon"}}).status_code == 400
     assert client.get(base).json()["result"]["calibration"]["ok"]  # the bad edit was rolled back
+
+    assert client.get(f"{base}/export.mp4").status_code == 404
+    assert client.post(f"{base}/video-export", json={}).status_code == 400
+    client.patch(f"{base}/edits", json={"players": {"P2": {"name": "Niccolò"}}})
+    client.post(f"{base}/video-export", json={"tags": True, "trail": True, "map": True, "captions": True, "court": True, "highlight": ["P2"]})
+    assert not wait(client, pid)["error"]
+    movie = client.get(f"{base}/export.mp4")
+    assert movie.status_code == 200 and "game_analysed.mp4" in movie.headers["content-disposition"]
+    out = tmp_path / "out.mp4"
+    out.write_bytes(movie.content)
+    info = video.probe(out)
+    assert (info.width, info.height, info.fps) == (1280, 720, syn.FPS) and abs(info.frames - syn.SECONDS * syn.FPS) <= 1
+    if keep := os.environ.get("KEEP_EXPORT"):
+        shutil.copy(out, keep)
+    client.post(f"{base}/video-export", json={"tags": True})
+    client.post(f"{base}/cancel")
+    assert "stopped" in wait(client, pid)["error"]
+    assert client.get(f"{base}/export.mp4").status_code == 200  # the finished one is kept
+    client.patch(f"{base}/edits", json={"players": {"P2": None}})
+    assert client.get(f"{base}/export.mp4").status_code == 404  # it showed old results
 
     for q in (guess, result):
         assert KEY not in json.dumps(q)

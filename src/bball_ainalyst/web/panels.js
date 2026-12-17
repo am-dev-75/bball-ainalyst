@@ -22,9 +22,22 @@ export function renderBelow() {
   if (state.tab !== 'court') { state.setup = null; state.view.screen.classList.remove('placing') }
   const tabs = {players: 'Players', shots: `Shots (${r.shots.length})`, events: `Events (${r.events.length})`, court: 'Court setup'}
   const body = {players: playersTab, shots: shotsTab, events: eventsTab, court: courtTab}[state.tab]()
-  box.replaceChildren(h('p', {class: 'muted', style: 'margin-bottom:10px'}, r.summary), cards(r),
+  box.replaceChildren(h('p', {class: 'muted', style: 'margin-bottom:10px'}, r.summary), cards(r), costLine(state.project),
     h('div', {class: 'tabs', role: 'tablist'}, Object.entries(tabs).map(([k, t]) => h('button', {role: 'tab', 'aria-selected': String(state.tab === k),
       onclick: () => { state.tab = k; renderBelow(); state.view.draw() }}, t))), body)
+}
+
+const usd = v => `$${v.toFixed(v > 0 && v < .1 ? 3 : 2)}`
+function costLine({run, spent}) {
+  if (!run) return ''
+  const known = run.cost_usd != null
+  const source = run.cost_source === 'charged' ? 'as charged by the provider' : 'calculated from the tokens used and list prices'
+  const took = run.seconds ? `took ${run.seconds < 90 ? `${run.seconds} s` : `${Math.round(run.seconds / 60)} min`}` : ''
+  const all = spent.runs > 1 ? `all ${spent.runs} runs of this video: ${spent.complete ? '' : 'at least '}${usd(spent.cost_usd)}` : ''
+  return h('p', {class: 'muted small num', style: 'margin-bottom:12px'}, 'Analysis cost: ',
+    h('b', {style: 'color:var(--ink)'}, known ? usd(run.cost_usd) : 'unknown for this model'), known ? ` ${source} · ` : ' · ',
+    [`${run.calls} requests${run.cached_calls ? ` and ${run.cached_calls} free from cache` : ''}`,
+      `${(run.input_tokens + run.output_tokens).toLocaleString()} tokens`, `${run.provider}, ${run.model}`, took, all].filter(Boolean).join(' · '))
 }
 
 const card = (label, value, extra) => h('div', {class: 'card'}, h('span', {}, label), h('b', {class: 'num'}, String(value)), extra && h('span', {}, extra))

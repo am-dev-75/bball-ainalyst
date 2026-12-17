@@ -32,6 +32,12 @@ export function buildView(p) {
   }}, text)
   const speed = h('select', {'aria-label': 'Playback speed', onchange: () => video.playbackRate = +speed.value}, [.25, .5, 1, 1.5, 2].map(x => h('option', {value: String(x), selected: x === 1}, `${x}×`)))
 
+  // Loops the analysed part, or the whole video before an analysis.
+  const loop = toggle('loop', 'Loop')
+  loop.title = r ? 'Repeat the analysed part (L)' : 'Repeat the video (L)'
+  const loopStart = r ? r.start : 0, loopEnd = r ? Math.min(r.end, p.video.duration) : p.video.duration
+  const again = () => { if (state.show.loop && !video.paused && !video.seeking && video.currentTime >= loopEnd - 1 / fps) seek(loopStart) }
+
   const mapBox = h('div', {class: 'panel map'})
   const busy = p.job && !p.job.done
   state.clearEstimate = null
@@ -48,7 +54,7 @@ export function buildView(p) {
   }
   const root = h('div', {}, h('div', {class: 'stage'}, screen, mapBox),
     h('div', {class: 'controls'}, play, h('button', {'aria-label': 'Back one frame', onclick: () => seek(video.currentTime - 1 / fps)}, '‹'),
-      h('button', {'aria-label': 'Forward one frame', onclick: () => seek(video.currentTime + 1 / fps)}, '›'), speed, time, h('span', {class: 'grow'}),
+      h('button', {'aria-label': 'Forward one frame', onclick: () => seek(video.currentTime + 1 / fps)}, '›'), speed, loop, time, h('span', {class: 'grow'}),
       r && [toggle('boxes', 'Player tags'), toggle('trails', 'Trails'), r.calibration.ok && toggle('court', 'Court lines')]), line, h('div', {id: 'below'}))
 
   let frame = 0, running = true, overlay = null, loading = false, toVideo = null
@@ -125,11 +131,13 @@ export function buildView(p) {
   }
 
   // The frame callback reports exactly which frame is on screen.
-  const onFrame = (_, meta) => { if (!running) return; frame = Math.round(meta.mediaTime * fps); draw(); video.requestVideoFrameCallback(onFrame) }
-  const tick = () => { if (!running) return; const f = Math.floor(video.currentTime * fps + .01); if (f !== frame) { frame = f; draw() } requestAnimationFrame(tick) }
+  const onFrame = (_, meta) => { if (!running) return; frame = Math.round(meta.mediaTime * fps); draw(); again(); video.requestVideoFrameCallback(onFrame) }
+  const tick = () => { if (!running) return; const f = Math.floor(video.currentTime * fps + .01); if (f !== frame) { frame = f; draw(); again() } requestAnimationFrame(tick) }
   'requestVideoFrameCallback' in video ? video.requestVideoFrameCallback(onFrame) : requestAnimationFrame(tick)
   video.onplay = video.onpause = () => { play.textContent = video.paused ? 'Play' : 'Pause' }
   video.onloadedmetadata = () => { draw(); if (state.at != null) seek(state.at); else if (r) seek(r.start); state.at = null }
+  video.ontimeupdate = again // also covers a page that is not being drawn
+  video.onended = () => { if (running && state.show.loop) { seek(loopStart); video.play() } }
   video.onerror = () => running && toast('The video could not be played.')
   const size = new ResizeObserver(() => draw())
   size.observe(screen)
@@ -140,7 +148,7 @@ export function buildView(p) {
     const hit = r.players.find(q => { const b = q.boxes[index.get(q.id).get(frame)]; return b && x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] })
     if (hit) state.pick(hit.id)
   }
-  return {root, video, screen, canvas, draw, seek, frame: () => frame, toVideo: e => toVideo(e),
+  return {root, loop, video, screen, canvas, draw, seek, frame: () => frame, toVideo: e => toVideo(e),
     stop() { running = false; size.disconnect(); video.pause(); video.removeAttribute('src'); video.load() }}
 }
 
@@ -149,6 +157,7 @@ addEventListener('keydown', e => {
   if (!v || $('dialog').open || /INPUT|SELECT|TEXTAREA|BUTTON/.test(e.target.tagName)) return
   const step = e.shiftKey ? 1 : 1 / state.project.video.fps
   if (e.key === ' ') { e.preventDefault(); v.video.paused ? v.video.play() : v.video.pause() }
+  if (e.key.toLowerCase() === 'l' && !e.ctrlKey && !e.metaKey && !e.altKey) v.loop.click()
   if (e.key === 'ArrowLeft') v.seek(v.video.currentTime - step)
   if (e.key === 'ArrowRight') v.seek(v.video.currentTime + step)
 })

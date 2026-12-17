@@ -45,6 +45,9 @@ def gateway(monkeypatch):
                     self.wfile.write(f"data: {json.dumps(c)}\n\n".encode())
                     self.wfile.flush()
                     time.sleep(s.pause)
+                u = {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [],
+                     "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100, "cost": 0.0123}}
+                self.wfile.write(f"data: {json.dumps(u)}\n\n".encode())
                 self.wfile.write(b"data: [DONE]\n\n")
             except OSError:
                 pass
@@ -102,3 +105,14 @@ def test_unsupported_options_are_dropped(gateway, tmp_path):
 def test_coordinate_scale_by_family():
     assert [config.usual_coords(m) for m in ("qwen/qwen3.8-flash", "google/gemini-3.8-flash", "qwen2.5vl:7b", "openai/gpt-6-luna")] \
         == ["norm1000", "norm1000", "pixel", "pixel"]
+
+
+def test_the_charged_cost_is_used(gateway, tmp_path):
+    session = gateway.make(tmp_path)
+    session.price = (100, 100)  # list prices give way to what was really charged
+    session.infer(ASK)
+    s = session.summary()
+    assert s["cost_usd"] == pytest.approx(0.0123) and s["cost_source"] == "charged"
+    session.max_cost = 0.01
+    with pytest.raises(ProviderError, match="spending limit"):
+        session.infer(InferenceRequest("setup", "system", "another", SCHEMA))

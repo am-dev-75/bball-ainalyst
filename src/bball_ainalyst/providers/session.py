@@ -35,6 +35,8 @@ def price_for(model: str, overrides: dict | None = None) -> tuple[float, float] 
 
 
 def cost(usage: Usage, price) -> float | None:
+    if usage.charged is not None:
+        return usage.charged
     if price is None:
         return None
     return (usage.input_tokens * price[0] + usage.output_tokens * price[1]) / 1e6
@@ -46,6 +48,8 @@ class InferenceSession:
         self.provider, self.cache_dir, self.price, self.max_cost = provider, cache_dir, price, max_cost
         self.cancel = cancel or threading.Event()
         self.usage, self.calls, self.cached = Usage(), 0, 0
+        self.spent: float | None = 0.0  # None once a request has no known cost
+        self.all_charged = True  # every cost so far was stated by the service itself
         self._lock = threading.Lock()
         self._live: dict[int, list] = {}  # requests under way: [start time, characters received]
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -56,7 +60,8 @@ class InferenceSession:
         return {"waiting": len(live), "waiting_s": round(time.monotonic() - min(x[0] for x in live)) if live else 0,
                 "receiving_tokens": sum(x[1] for x in live) // 4,  # about four characters each
                 "input_tokens": self.usage.input_tokens, "output_tokens": self.usage.output_tokens,
-                "calls": self.calls, "cached_calls": self.cached, "cost_usd": cost(self.usage, self.price),
+                "calls": self.calls, "cached_calls": self.cached, "cost_usd": self.spent if self.calls or self.price else None,
+                "cost_source": "charged" if self.calls and self.all_charged else "list_price",
                 "provider": self.provider.config.name, "model": self.provider.config.model}
 
     def _key(self, r: InferenceRequest) -> str:
@@ -72,6 +77,9 @@ class InferenceSession:
             self.usage.input_tokens += usage.input_tokens
             self.usage.output_tokens += usage.output_tokens
             self.calls += 1
+            c = cost(usage, self.price)
+            self.spent = None if c is None or self.spent is None else self.spent + c
+            self.all_charged = self.all_charged and usage.charged is not None
 
     def _call(self, request: InferenceRequest):
         """Run one request so that Stop and the time limit work even while the server is silent."""
@@ -118,7 +126,7 @@ class InferenceSession:
         for _ in range(2):  # one corrective retry when the JSON is unusable
             if self.cancel.is_set():
                 raise Cancelled
-            spent = cost(self.usage, self.price)
+            spent = self.spent
             if self.max_cost and spent is not None and spent >= self.max_cost:
                 raise BudgetExceeded(f"Stopped at the ${self.max_cost:.2f} spending limit (about ${spent:.2f} used). "
                                      "Finished requests are cached, so a new run continues from here.")

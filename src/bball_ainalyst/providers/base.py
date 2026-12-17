@@ -36,6 +36,7 @@ class InferenceRequest:
 class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
+    charged: float | None = None  # USD, when the service states what it charged
 
 
 @dataclass

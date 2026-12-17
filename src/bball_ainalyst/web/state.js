@@ -1,6 +1,6 @@
 // State shared by the page modules. view holds the live video page.
 export const state = {project: null, view: null, selected: new Set(), tab: 'players', setup: null, courts: null, at: null,
-  show: {boxes: true, trails: true, court: false}, pick: null, reopen: null}
+  show: {boxes: true, trails: true, court: false, loop: false}, pick: null, reopen: null}
 export const $ = id => document.getElementById(id)
 export const teamColor = p => p.team === 'B' ? 'var(--b)' : 'var(--a)'
 export const teamHex = p => p.team === 'B' ? '#e76624' : '#338ced'

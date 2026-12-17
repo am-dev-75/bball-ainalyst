@@ -1,5 +1,5 @@
 import {api, clock, dialog, guard, h, toast} from './lib.js'
-import {$, state} from './state.js'
+import {$, state, title} from './state.js'
 import {renderBelow} from './panels.js'
 import {buildView} from './view.js'
 import {estimateText, fetchEstimate, rangeFields} from './estimate.js'
@@ -129,7 +129,8 @@ async function openProject(id, keep = false) {
   const r = p.result, busy = !!p.job && !p.job.done
   if (r?.players.length && !keep) state.selected.add([...r.players].sort((a, b) => b.stats.fg.attempts - a.stats.fg.attempts || b.stats.time_visible - a.stats.time_visible)[0].id)
   $('top').replaceChildren(h('button', {class: 'quiet', onclick: () => location.hash = ''}, '← Videos'), h('h1', {class: 'grow'}, p.name),
-    ...(r ? [h('a', {href: `/api/projects/${id}/export.csv`}, 'Export CSV'), h('a', {href: `/api/projects/${id}/export.json`}, 'Export JSON')] : []),
+    ...(r ? [h('a', {href: `/api/projects/${id}/export.csv`}, 'Export CSV'), h('a', {href: `/api/projects/${id}/export.json`}, 'Export JSON'),
+      h('button', {disabled: busy, onclick: openVideoExport}, 'Export video')] : []),
     ...(p.video ? [h('button', {class: 'primary', disabled: busy, onclick: () => state.analyse()}, r ? 'Analyse again' : 'Analyse')] : []), settingsButton())
   const jobBox = h('div')
   state.view?.stop()
@@ -143,13 +144,14 @@ state.reopen = openProject
 state.analyse = guard(openAnalyze)
 
 function showJob(box, job) {
-  if (!job || (job.done && !job.error)) return box.replaceChildren()
+  if (!job || (job.done && !job.error)) return box.replaceChildren(...(state.project.video_export ? [h('p', {class: 'row', style: 'margin-bottom:12px'},
+    h('a', {href: `/api/projects/${state.project.id}/export.mp4`}, 'Download the video with graphics'), h('span', {class: 'muted small'}, 'A correction or a new analysis removes it, because it would show old results.'))] : []))
   if (job.done) return box.replaceChildren(h('p', {class: 'note error', style: 'margin-bottom:12px'}, job.error))
   const u = job.usage
   box.replaceChildren(h('section', {class: 'panel stack', style: 'margin-bottom:12px'},
     h('div', {class: 'row'}, h('b', {class: 'grow'}, job.stage), u && h('span', {class: 'muted num'},
       `${u.calls} requests${u.cached_calls ? `, ${u.cached_calls} from cache` : ''}${u.cost_usd != null ? ` · about $${u.cost_usd.toFixed(2)}` : ''}`),
-      job.kind === 'analysis' && h('button', {onclick: guard(() => api('POST', `/projects/${state.project.id}/cancel`))}, 'Stop')),
+      job.kind !== 'import' && h('button', {onclick: guard(() => api('POST', `/projects/${state.project.id}/cancel`))}, 'Stop')),
     h('progress', {max: 1, value: job.fraction}),
     u?.waiting > 0 && h('p', {class: 'muted small num'}, `${u.model} has been working on ${u.waiting === 1 ? 'a request' : `${u.waiting} requests`} for ${u.waiting_s} s${u.receiving_tokens ? ` · about ${u.receiving_tokens.toLocaleString()} tokens received` : ' · no answer yet'}`)))
 }
@@ -161,11 +163,36 @@ function poll(id, box) {
     try {
       const job = await api('GET', `/projects/${id}/job`)
       if (location.hash.slice(1) !== id) return
-      if (!job || job.done) return await openProject(id)
+      if (!job || job.done) {
+        const video = job?.kind === 'video'
+        if (video) state.at = state.view.video.currentTime
+        await openProject(id, video)
+        if (video && !job.error) toast('The video is ready. Use the download link at the top.')
+        return
+      }
       showJob(box, job)
     } catch (e) { toast(e.message) }
     poll(id, box)
   }, 700)
+}
+
+function openVideoExport() {
+  const p = state.project, r = p.result, boxes = {}
+  const pick = (key, text, on = true, disabled = false) => h('label', {class: 'inline'}, boxes[key] = h('input', {type: 'checkbox', checked: on && !disabled, disabled}), text)
+  const unknown = !r.calibration.ok, chosen = r.players.filter(q => state.selected.has(q.id))
+  const d = dialog(h('form', {onsubmit: guard(async e => {
+    e.preventDefault()
+    await api('POST', `/projects/${p.id}/video-export`, {...Object.fromEntries(Object.entries(boxes).map(([k, b]) => [k, b.checked])), highlight: chosen.map(q => q.id)})
+    d.close()
+    state.at = state.view.video.currentTime
+    await openProject(p.id, true)
+  })}, h('h2', {}, 'Export video'),
+    h('p', {class: 'muted'}, `An MP4 of the analysed part (${(r.end - r.start).toFixed(0)} s) with the graphics drawn in. It is made on this computer and costs nothing.`),
+    pick('tags', 'Player tags and rings'), pick('trail', 'Ball and movement trails'), pick('map', 'Court map in the corner', true, unknown),
+    pick('captions', 'Score and shot captions'), pick('court', 'Court lines', false, unknown),
+    unknown && h('p', {class: 'muted small'}, 'The court map and lines need a calibrated court. See Court setup.'),
+    chosen.length > 0 && h('p', {class: 'muted small'}, `Highlighted: ${chosen.map(title).join(', ')}. Change this by selecting other players first.`),
+    h('div', {class: 'row'}, h('button', {class: 'primary'}, 'Create video'), h('button', {type: 'button', onclick: () => d.close()}, 'Cancel'))))
 }
 
 async function openAnalyze(range = state.project.range) {
