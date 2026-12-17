@@ -64,3 +64,5 @@ progress{width:100%;height:8px;accent-color:var(--accent)}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#26333f;border:1px solid var(--ink2);border-radius:9px;padding:10px 16px;max-width:90vw;opacity:0;pointer-events:none;transition:opacity .2s;z-index:9}#toast.on{opacity:1}
 svg .ln{fill:none;stroke:var(--mark);stroke-width:.07}svg text{font-family:inherit}svg .lm{cursor:pointer}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.player{min-width:0;align-self:start}.caption{min-height:44px;margin:8px 0 0;padding:6px 10px;border-radius:8px;background:var(--panel);display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+.caption:empty{background:transparent}.caption .detail{flex-basis:100%;color:var(--ink2)}

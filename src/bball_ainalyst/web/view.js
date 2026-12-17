@@ -1,7 +1,7 @@
 // Copyright 2026 Andrea Marson
 // SPDX-License-Identifier: Apache-2.0
 // The video with its overlay, the live court map, playback controls and timeline.
-import {api, clock, h, s, toast} from './lib.js'
+import {api, clock, h, s, toast, words} from './lib.js'
 import {courtSvg, halfInUse} from './court.js'
 import {$, state, teamColor, teamHex, title, nameOf} from './state.js'
 import {estimator} from './estimate.js'
@@ -23,6 +23,25 @@ export function buildView(p) {
     h('div', {class: 'bar'}, r && h('div', {class: 'range', style: `left:${pct(r.start)};width:${pct(r.end - r.start)}`})),
     (r?.events || []).filter(e => e.type !== 'pass').map(e => marker(`event ${e.type}`, e.time, `${clock(e.time)} ${e.title}`, e.time - .5)),
     (r?.shots || []).map(q => marker(`shot ${q.result}`, q.time, `${clock(q.time)} ${nameOf(q.player)}: ${q.result}`, q.time - 1, {made: '✓', missed: '✕'}[q.result] || '?')), head)
+  // What the slider last crossed, shown under the video for a few seconds: the same
+  // events and shots that have a mark on the timeline.
+  const HOLD = 4
+  const said = [...(r?.events || []).filter(e => e.type !== 'pass').map(e => ({t: e.time, kind: e.type, warn: e.type === 'mistake',
+      title: e.title, who: nameOf(e.player) + (e.other_player ? ` → ${nameOf(e.other_player)}` : ''), detail: e.detail})),
+    ...(r?.shots || []).map(q => ({t: q.time, kind: `shot ${q.result}`, warn: q.result === 'missed',
+      title: `${q.value}-point ${words(q.type) || 'shot'}${q.distance ? ` from ${q.distance} m` : ''}`,
+      who: nameOf(q.player), detail: [q.evidence, q.form_note].filter(Boolean).join(' ')}))].sort((a, b) => a.t - b.t)
+  const caption = h('div', {class: 'caption', 'aria-live': 'polite'})
+  let shown
+  const tell = t => {
+    const e = said.findLast(x => x.t <= t + .05)
+    const now = e && t - e.t < HOLD ? e : null
+    if (now === shown) return
+    shown = now
+    caption.replaceChildren(...(now ? [h('span', {class: 'num muted'}, clock(now.t)), h('span', {class: `tag ${now.warn ? 'warn' : ''}`}, words(now.kind)),
+      now.title !== words(now.kind) && h('b', {}, now.title), now.who && h('span', {class: 'muted'}, now.who), now.detail && h('span', {class: 'detail'}, now.detail)] : []))
+  }
+
   const scrub = e => { const b = line.getBoundingClientRect(); seek(Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)) * p.video.duration) }
   line.onpointerdown = e => { if (e.target.tagName !== 'BUTTON') { line.setPointerCapture(e.pointerId); scrub(e); line.onpointermove = scrub } }
   line.onpointerup = line.onpointercancel = () => line.onpointermove = null
@@ -54,7 +73,7 @@ export function buildView(p) {
       h('div', {class: 'legend'}, ...(r.solo ? [] : ['A', 'B']).filter(t => r.players.some(q => q.team === t)).map(t => h('span', {}, h('i', {class: 'dot', style: `background:var(--${t.toLowerCase()})`}), teamName(t))),
         h('span', {}, 'White ring in the video: ball')))
   }
-  const root = h('div', {}, h('div', {class: 'stage'}, screen, mapBox),
+  const root = h('div', {}, h('div', {class: 'stage'}, h('div', {class: 'player'}, screen, r && caption), mapBox),
     h('div', {class: 'controls'}, play, h('button', {'aria-label': 'Back one frame', onclick: () => seek(video.currentTime - 1 / fps)}, '‹'),
       h('button', {'aria-label': 'Forward one frame', onclick: () => seek(video.currentTime + 1 / fps)}, '›'), speed, loop, time, h('span', {class: 'grow'}),
       r && [toggle('boxes', 'Player tags'), toggle('trails', 'Trails'), r.calibration.ok && toggle('court', 'Court lines')]), line, h('div', {id: 'below'}))
@@ -74,6 +93,7 @@ export function buildView(p) {
     const rect = video.getBoundingClientRect(), dpr = devicePixelRatio || 1
     time.textContent = `${clock(frame / fps)} / ${clock(p.video.duration)}`
     head.style.left = pct(frame / fps)
+    tell(frame / fps)
     if (!rect.width || !rect.height) return
     canvas.width = rect.width * dpr
     canvas.height = rect.height * dpr
