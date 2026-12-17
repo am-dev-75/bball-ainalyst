@@ -213,4 +213,7 @@ class Oracle:
                             "detail": "", "severity": "low"} for t, k, p, q in all_events if times[0] <= t < times[0] + 8]}
 
     def report(self, prompt, images, times, labels):
-        return {"headline": "Good", "summary": "ok", "strengths": [], "improvements": [], "caveats": "short clip"}
+        return {"headline": "Good", "summary": "Two good shots <b>from range</b>.",
+                "strengths": [{"title": "Shooting", "detail": "Made both shots, at 5.0 s and 19.0 s."}],
+                "improvements": [{"title": "Ball security", "detail": "One turnover.", "drill": "Two-ball dribbling, 3 x 1 minute."}],
+                "caveats": "A short clip."}

@@ -52,6 +52,8 @@ not shown again in the browser.
 4. Correct what is wrong: rename, merge or remove players, change a shooter or result. Statistics update at once, at no cost.
 5. If the court lines do not sit on the real ones, open **Court setup**, mark the rim and a few floor points, and apply.
 6. Export CSV or JSON, or press **Export video** for an MP4 with the tags, trails, court map and captions drawn in.
+   A coaching report has its own links to print it, save it as PDF or download it. Corrections and new analyses delete
+   reports, so write them last.
 
 Space plays and pauses; arrow keys step one frame, with Shift one second. **Loop** (or L) repeats the
 analysed part, or the whole video before an analysis.

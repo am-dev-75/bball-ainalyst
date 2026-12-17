@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import analysis, config, export as exporter, pipeline, video
+from . import analysis, config, export as exporter, pipeline, report as report_page, video
 from .court import SPECS, landmarks
 from .providers import PROVIDERS, ProviderConfig, ProviderError, create_provider
 from .providers.session import Cancelled, InferenceSession, price_for
@@ -374,9 +374,22 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
             raise HTTPException(404, "Player not found")
         provider = create_provider(config.provider_config(s))
         session = InferenceSession(provider, config.data_dir() / "cache", price(s, provider.config.model))
-        out = {**pipeline.player_report(session, result, player), "usage": session.summary()}
+        out = {**pipeline.player_report(session, result, player), "usage": session.summary(), "time": time.time()}
         store.change(pid, lambda m: m["reports"].update({player: out}))
         return out
+
+    @app.get("/api/projects/{pid}/players/{player}/report.html")
+    def report_file(pid: str, player: str, download: bool = False):
+        meta, result = store.read(pid), store.result(pid)
+        written = meta["reports"].get(player)
+        if not result or not written or player not in {p["id"] for p in result["players"]}:
+            raise HTTPException(404, "Write the coaching report first")
+        video_name = Path(meta["name"]).stem
+        day = time.strftime("%Y-%m-%d", time.localtime(written.get("time", time.time())))
+        p = next(p for p in result["players"] if p["id"] == player)
+        safe = re.sub(r"[^\w.-]+", "_", f"{video_name}_{p['name'] or p['number'] or player}_report", flags=re.ASCII)
+        head = {"Content-Disposition": f'attachment; filename="{safe}.html"'} if download else {}
+        return Response(report_page.page(result, player, written, video_name, day), media_type="text/html", headers=head)
 
     @app.post("/api/projects/{pid}/video-export")
     def export_video(pid: str, body: dict):
@@ -414,6 +427,7 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
         safe = re.sub(r"[^\w.-]+", "_", name, flags=re.ASCII) or "analysis"
         head = {"Content-Disposition": f'attachment; filename="{safe}.{kind}"'}
         if kind == "json":
+            result = {**result, "reports": store.read(pid)["reports"]}
             return Response(json.dumps(result, indent=1), media_type="application/json", headers=head)
         if kind != "csv":
             raise HTTPException(404, "Unknown format")

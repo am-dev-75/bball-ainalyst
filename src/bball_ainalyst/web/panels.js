@@ -109,11 +109,12 @@ function detail(p) {
       has(t.zones_time) && block('Where the time went', bars(t.zones_time)),
       has(t.actions) && block('What they were doing', bars(t.actions)),
       ev.length > 0 && h('section', {class: 'panel wide'}, h('h2', {}, 'Mistakes and good plays'), ev.map(eventRow)),
-      report && reportBlock(report)))
+      report && reportBlock(report, `/api/projects/${state.project.id}/players/${p.id}/report.html`)))
 }
 
 const reportItems = (name, items) => h('div', {class: 'stack'}, h('h3', {}, name), items.map(i => h('div', {}, h('b', {}, i.title), h('p', {class: 'muted'}, i.detail), i.drill && h('p', {}, `Drill: ${i.drill}`))))
-const reportBlock = x => h('section', {class: 'panel wide stack'}, h('h2', {}, x.headline), h('p', {}, x.summary),
+const reportBlock = (x, link) => h('section', {class: 'panel wide stack'}, h('div', {class: 'row'}, h('h2', {class: 'grow'}, x.headline),
+    h('a', {href: link, target: '_blank'}, 'Open to print or save as PDF'), h('a', {href: `${link}?download=true`}, 'Download report')), h('p', {}, x.summary),
   h('div', {class: 'cols'}, reportItems('Strengths', x.strengths), reportItems('To improve', x.improvements)), h('p', {class: 'muted small'}, `Limits: ${x.caveats}`))
 
 async function writeReport(p, button) {

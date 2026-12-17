@@ -107,6 +107,13 @@ def test_whole_flow(client, tmp_path):
     assert client.get(f"{base}/court-overlay?frame=10").json()["lines"]
     report = client.post(f"{base}/players/P2/report")
     assert report.status_code == 200 and client.get(base).json()["reports"]["P2"]["headline"]
+    doc = client.get(f"{base}/players/P2/report.html")
+    assert doc.headers["content-type"].startswith("text/html") and "Two-ball dribbling" in doc.text and "<svg" in doc.text
+    assert "&lt;b&gt;from range" in doc.text and "<b>from range" not in doc.text  # model text is never markup
+    named = client.get(f"{base}/players/P2/report.html?download=true").headers["content-disposition"]
+    assert named == 'attachment; filename="game_23_report.html"'
+    assert client.get(f"{base}/players/P1/report.html").status_code == 404
+    assert client.get(f"{base}/export.json").json()["reports"]["P2"]
 
     key = result["shots"][0]["key"]
     r = client.patch(f"{base}/edits", json={"shots": {key: {"result": "missed"}}, "players": {"P2": {"name": "=Ann"}}})
