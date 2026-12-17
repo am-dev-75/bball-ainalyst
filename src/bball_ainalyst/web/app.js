@@ -61,22 +61,25 @@ async function openSettings() {
   const active = h('select', {}, cfg.providers.map(p => h('option', {value: p.id, selected: p.id === cfg.active}, p.name)))
   const readers = []
   const blocks = cfg.providers.map(p => {
-    const compatible = p.kind === 'openai_compatible', models = h('datalist', {id: `models-${p.id}`})
+    const compatible = p.kind === 'openai_compatible', models = h('select', {onchange: () => { model.value = models.value }})
+    const picker = h('label', {hidden: true}, 'Available models', models)
     const key = h('input', {type: 'password', autocomplete: 'off', placeholder: p.key_source ? `In use: ${p.key_source}` : compatible ? 'Often not needed' : 'Paste your key'})
-    const model = h('input', {value: p.model || '', list: `models-${p.id}`, placeholder: 'Model name'})
+    const model = h('input', {value: p.model || '', placeholder: 'Model name', oninput: () => { models.value = model.value }})
     const url = h('input', {value: p.base_url || '', placeholder: compatible ? 'http://localhost:11434/v1' : 'Default'})
     const coords = h('select', {}, h('option', {value: 'pixel', selected: p.coords !== 'norm1000'}, 'Pixels'), h('option', {value: 'norm1000', selected: p.coords === 'norm1000'}, '0–1000 (Qwen-VL, Gemini)'))
     const parallel = h('input', {type: 'number', min: '1', max: '16', value: String(p.concurrency || 4)}), forget = h('input', {type: 'checkbox'})
     readers.push(() => ({id: p.id, kind: p.kind, name: p.name, model: model.value.trim(), base_url: url.value.trim(), coords: coords.value, concurrency: +parallel.value,
       ...(key.value ? {api_key: key.value.trim()} : forget.checked && {api_key: ''})}))
     return h('fieldset', {}, h('legend', {}, p.name),
-      h('div', {class: 'two'}, h('label', {}, 'API key', key), h('label', {}, 'Model', model, models)),
+      h('div', {class: 'two'}, h('label', {}, 'API key', key), h('label', {}, 'Model', model)), picker,
       h('div', {class: 'two'}, h('label', {}, 'Server address', url), h('label', {}, 'Coordinates used', coords), h('label', {}, 'Parallel requests', parallel)),
       h('div', {class: 'row'}, h('button', {type: 'button', onclick: guard(async () => {
         await save()
         const found = (await api('GET', `/providers/${p.id}/models`)).models
-        models.replaceChildren(...found.map(x => h('option', {value: x})))
-        toast(`Connected to ${p.name}: ${found.length} model${found.length === 1 ? '' : 's'} available in the Model box.`)
+        models.replaceChildren(h('option', {value: '', disabled: true}, 'Choose a model'), ...found.map(x => h('option', {value: x}, x)))
+        models.value = found.includes(model.value) ? model.value : ''
+        picker.hidden = !found.length
+        toast(`Connected to ${p.name}: ${found.length} model${found.length === 1 ? '' : 's'} available${found.length ? '. Choose one from the list' : ''}.`)
       })}, 'Save, test and list models'), p.key_source === 'saved' && h('label', {class: 'inline'}, forget, 'Remove saved key')))
   })
   const number = (key, o) => [key, h('input', {type: 'number', value: String(cfg[key]), ...o})]
