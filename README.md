@@ -104,7 +104,8 @@ To add a provider, subclass `InferenceProvider` in `src/bball_ainalyst/providers
 images, a prompt and a JSON schema and returns JSON, and `list_models`), then register it in `providers/__init__.py` and add
 an entry to `DEFAULTS` in `config.py`.
 ## Author
-Andrea Marson <am.dev.75@gmail.com>
+Andrea Marson
+<am.dev.75@gmail.com>
 https://andreamarson.com
 
 ## License
