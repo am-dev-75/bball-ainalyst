@@ -107,8 +107,15 @@ def test_whole_flow(client, tmp_path):
     p2 = next(p for p in result["players"] if p["id"] == "P2")
     assert p2["stats"]["points"] == 5
     assert client.get(f"{base}/court-overlay?frame=10").json()["lines"]
-    report = client.post(f"{base}/players/P2/report")
-    assert report.status_code == 200 and client.get(base).json()["reports"]["P2"]["headline"]
+    started = client.post(f"{base}/players/P2/report")
+    assert started.status_code == 202
+    for _ in range(100):  # written in the background
+        status = client.get(f"{base}/players/P2/report").json()
+        if not status["writing"]:
+            break
+        time.sleep(0.05)
+    assert status["error"] == "" and status["report"]["headline"] and client.get(base).json()["reports"]["P2"]["headline"]
+    assert client.get(base).json()["writing"] == {}
     doc = client.get(f"{base}/players/P2/report.html")
     assert doc.headers["content-type"].startswith("text/html") and "Two-ball dribbling" in doc.text and "<svg" in doc.text
     assert "&lt;b&gt;from range" in doc.text and "<b>from range" not in doc.text  # model text is never markup

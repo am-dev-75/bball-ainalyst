@@ -50,6 +50,9 @@ class Store:
         self.lock = threading.RLock()
         self.jobs: dict[str, Job] = {}
         self.results: dict[str, dict] = {}
+        # Coaching reports being written: (project, player) -> {began, error}. They take a minute or
+        # more, longer than a browser keeps one request open, so they run apart and are polled.
+        self.writing: dict[tuple[str, str], dict] = {}
 
     def folder(self, pid: str) -> Path:
         if not re.fullmatch(r"[0-9a-f]{12}", pid) or not (self.root / pid / "project.json").exists():
@@ -238,6 +241,7 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
     def project(pid: str):
         meta = store.read(pid)
         return {**summary(meta), "range": meta["range"], "reports": meta["reports"],
+                "writing": {pl: w["began"] for (p, pl), w in store.writing.items() if p == pid and not w["done"]},
                 "video_export": (store.folder(pid) / "annotated.mp4").exists(),
                 "edited_players": list(meta["edits"].get("players", {})),
                 "run": next((r for r in reversed(meta["runs"]) if r.get("finished", True)), None),
@@ -369,16 +373,43 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
             return {"lines": []}
         return {"lines": analysis.Calibration(store.read(pid)["edits"], raw).grid(frame)}
 
-    @app.post("/api/projects/{pid}/players/{player}/report")
+    @app.post("/api/projects/{pid}/players/{player}/report", status_code=202)
     def report(pid: str, player: str):
         result, s = store.result(pid), config.load()
         if not result or player not in {p["id"] for p in result["players"]}:
             raise HTTPException(404, "Player not found")
+        key = (pid, player)
+        with store.lock:
+            if key in store.writing and not store.writing[key]["done"]:
+                return report_status(pid, player)  # already on its way
+            state = store.writing[key] = {"began": time.time(), "done": False, "error": ""}
         provider = create_provider(config.provider_config(s))
         session = InferenceSession(provider, config.data_dir() / "cache", price(s, provider.config.model))
-        out = {**pipeline.player_report(session, result, player), "usage": session.summary(), "time": time.time()}
-        store.change(pid, lambda m: m["reports"].update({player: out}))
-        return out
+
+        def work():
+            try:
+                out = {**pipeline.player_report(session, result, player), "usage": session.summary(), "time": time.time()}
+                with store.lock:
+                    if store.result(pid) is result:  # else a correction came in meanwhile: these numbers are old
+                        store.change(pid, lambda m: m["reports"].update({player: out}))
+                    else:
+                        state["error"] = "The statistics changed while the report was being written. Write it again."
+            except ProviderError as e:
+                state["error"] = str(e)
+            except Exception as e:
+                traceback.print_exc()
+                state["error"] = f"Unexpected error: {type(e).__name__}: {e}"
+            finally:
+                state["done"] = True
+
+        threading.Thread(target=work, daemon=True).start()
+        return report_status(pid, player)
+
+    @app.get("/api/projects/{pid}/players/{player}/report")
+    def report_status(pid: str, player: str):
+        w = store.writing.get((pid, player))
+        return {"writing": bool(w and not w["done"]), "seconds": round(time.time() - w["began"]) if w else 0,
+                "error": w["error"] if w else "", "report": store.read(pid)["reports"].get(player)}
 
     @app.get("/api/projects/{pid}/players/{player}/report.html")
     def report_file(pid: str, player: str, download: bool = False):

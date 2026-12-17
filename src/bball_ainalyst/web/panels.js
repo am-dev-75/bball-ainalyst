@@ -108,9 +108,13 @@ const bars = data => Object.entries(data).slice(0, 7).map(([k, v]) => h('div', {
 function detail(p) {
   const r = state.project.result, t = p.stats, g = p.grade, shots = r.shots.filter(q => q.player === p.id), has = o => Object.keys(o).length > 0
   const ev = r.events.filter(e => e.player === p.id && (e.type === 'mistake' || e.type === 'good_play')), report = state.project.reports[p.id]
+  // Still being written, perhaps since before the page was reloaded: keep checking.
+  const pending = state.project.writing?.[p.id]
+  if (pending) follow(state.project.id, p.id)
+  const busy = pending || writing[`${state.project.id}/${p.id}`]
   return h('article', {style: 'margin-bottom:22px'}, h('div', {class: 'row', style: 'margin:8px 0 10px'}, h('i', {class: 'dot', style: `background:${teamColor(p)}`}), h('h2', {}, title(p)),
     h('span', {class: 'muted grow'}, [p.number && p.name && `#${p.number}`, p.description].filter(Boolean).join(' · ')),
-    h('button', {onclick: () => editPlayer(p)}, 'Edit player'), h('button', {id: `report-${p.id}`, disabled: !!writing[`${state.project.id}/${p.id}`], onclick: guard(() => writeReport(p))}, writing[`${state.project.id}/${p.id}`] ? 'Writing…' : 'Write coaching report')),
+    h('button', {onclick: () => editPlayer(p)}, 'Edit player'), h('button', {id: `report-${p.id}`, disabled: !!busy, onclick: guard(() => writeReport(p))}, busy ? 'Writing…' : 'Write coaching report')),
     h('div', {class: 'cols'},
       block(`Grade: ${g.letter}${g.score != null ? ` (${g.score})` : ''}`, g.provisional && h('p', {class: 'muted small'}, 'Provisional: based on little evidence.'),
         g.parts.map(q => h('div', {class: 'part'}, h('div', {class: 'row'}, h('b', {class: 'grow'}, q.name), h('span', {class: 'num'}, `${q.letter} (${q.score})`)), meter(q.score), h('p', {class: 'muted small'}, q.why))),
@@ -141,25 +145,33 @@ const reportBlock = (x, link) => h('section', {class: 'panel wide stack'}, h('di
     h('a', {href: link, target: '_blank'}, 'Open to print or save as PDF'), h('a', {href: `${link}?download=true`}, 'Download report')), h('p', {}, x.summary),
   h('div', {class: 'cols'}, reportItems('Strengths', x.strengths), reportItems('To improve', x.improvements)), h('p', {class: 'muted small'}, `Limits: ${x.caveats}`))
 
-const writing = {}  // 'video/player' -> when its report was asked for
+const writing = {}  // 'video/player' -> the poll in progress
+// The server writes the report in the background, since that takes longer than a browser
+// keeps one request open. The page asks how it is going every two seconds.
 async function writeReport(p) {
-  const id = state.project.id, key = `${id}/${p.id}`, began = writing[key] = Date.now()
-  // Thinking models are silent for a minute or more: show that something is happening.
-  // The page can be redrawn meanwhile, so look the button up each time.
-  const button = () => document.getElementById(`report-${p.id}`) || {}
-  const tick = () => Object.assign(button(), {disabled: true, textContent: `Writing… ${Math.round((Date.now() - began) / 1000)} s`})
-  tick()
-  const timer = setInterval(tick, 1000)
+  const id = state.project.id
+  await api('POST', `/projects/${id}/players/${p.id}/report`)
   toast('Writing the report. This can take a minute or two; you can keep using the page.')
-  try {
-    const report = await api('POST', `/projects/${id}/players/${p.id}/report`)
-    // The page may have reloaded the video meanwhile: store it in whatever copy is shown now.
-    if (state.project?.id === id) {
-      state.project.reports[p.id] = report
-      renderBelow()
-      toast('The coaching report is ready, at the bottom of the player\'s details.')
+  follow(id, p.id)
+}
+
+function follow(id, player) {
+  const key = `${id}/${player}`
+  if (writing[key]) return
+  const button = () => document.getElementById(`report-${player}`) || {}
+  const stop = text => { clearTimeout(writing[key]); delete writing[key]; Object.assign(button(), {disabled: false, textContent: 'Write coaching report'}); text && toast(text) }
+  const check = async () => {
+    let s
+    try { s = await api('GET', `/projects/${id}/players/${player}/report`) } catch (e) { writing[key] = setTimeout(check, 4000); return }
+    if (s.writing) {
+      Object.assign(button(), {disabled: true, textContent: `Writing… ${s.seconds} s`})
+      writing[key] = setTimeout(check, 2000)
+      return
     }
-  } finally { clearInterval(timer); delete writing[key]; Object.assign(button(), {disabled: false, textContent: 'Write coaching report'}) }
+    if (state.project?.id === id && s.report) { state.project.reports[player] = s.report; renderBelow() }
+    stop(s.error || (s.report ? 'The coaching report is ready, at the bottom of the player\'s details.' : ''))
+  }
+  writing[key] = setTimeout(check, 0)
 }
 
 function editPlayer(p) {
