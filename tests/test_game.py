@@ -22,8 +22,8 @@ def clips(tmp_path_factory):
     return out
 
 
-def run(clip, tmp_path, kind, pan=False, coords="pixel", noise=0.0, **server):
-    oracle = syn.Oracle(pan, coords, noise)
+def run(clip, tmp_path, kind, pan=False, coords="pixel", noise=0.0, oracle=None, **server):
+    oracle = oracle or syn.Oracle(pan, coords, noise)
     s, url = serve(oracle, **server)
     base = url if kind == "anthropic" else url + "/v1"
     provider = create_provider(ProviderConfig("x", kind, "Fake", "fake-model", base, "test", coords))
@@ -79,6 +79,8 @@ def test_fixed_camera(clips, tmp_path, kind, opts):
     assert not any(s["disputed"] for s in shots)
     used = session.summary()
     assert used["calls"] == len(server.oracle.requests) and used["cost_usd"] > 0
+    assert "rim" not in server.oracle.requests  # the rim agreed with the ball: no close-up was paid for
+    assert result["calibration"]["problems"] == [] and result["calibration"]["rim_doubt"] is None
 
 
 def test_moving_camera(clips, tmp_path):
@@ -108,3 +110,54 @@ def test_rerun_is_free_and_edits_are_local(clips, tmp_path):
     assert {p["id"]: p["stats"]["points"] for p in moved["players"]}["P1"] == 3
     blank = analysis.build(raw, {"calibration": {"points": [], "rims": []}})
     assert not blank["calibration"]["ok"] and blank["players"][0]["stats"]["distance_m"] is None and blank["shots"] == []
+
+
+@pytest.mark.parametrize("coords", ["pixel", "norm1000"])
+def test_a_misplaced_rim_is_corrected_by_a_closeup(clips, tmp_path, coords):
+    oracle = syn.Oracle(coords=coords, rim_shift=(-70, 90))
+    raw, result, _, server = run(clips[False], tmp_path, "openai", coords=coords, oracle=oracle)
+    assert server.oracle.requests.count("rim") == 1
+    assert raw.setup["rim_check"]["corrected"] and raw.setup["rim_check"]["closeup"] == "confirmed"
+    true = syn.rim_box(1, False)
+    rim = raw.setup["rim_points"][0]
+    assert math.dist((rim["x"], rim["y"]), ((true[0] + true[2]) / 2, (true[1] + true[3]) / 2)) < 4
+    assert result["calibration"]["rim_corrected"]
+    check(result)
+
+
+def test_a_misplaced_rim_the_closeup_cannot_settle_is_flagged(clips, tmp_path):
+    oracle = syn.Oracle(rim_shift=(-70, 90), closeup=False)
+    raw, result, _, _ = run(clips[False], tmp_path, "anthropic", oracle=oracle)
+    c = result["calibration"]
+    assert not raw.setup["rim_check"]["corrected"] and c["rim_doubt"]["decided"] == 3
+    true = syn.rim_box(1, False)
+    assert math.dist((c["rim_doubt"]["x"], c["rim_doubt"]["y"]), ((true[0] + true[2]) / 2, (true[1] + true[3]) / 2)) < 20
+    assert len(result["shots"]) < 3
+    d = c["rim_doubt"]  # what "Use the suggested rim" sends
+    fixed = analysis.build(raw, {"calibration": {"rims": [{k: d[k] for k in ("frame", "side", "x", "y", "w")}]}})
+    assert [s["result"] for s in fixed["shots"]] == [r for *_, r in syn.SHOTS] and fixed["calibration"]["rim_doubt"] is None
+
+
+def test_an_impossible_court_is_refused(clips, tmp_path):
+    raw, result, _, _ = run(clips[False], tmp_path, "anthropic")
+    four = raw.setup["court_points"][:3]  # three points and the rim fit nearly any camera
+    few = analysis.build(raw, {"calibration": {"points": four}})
+    assert few["calibration"]["ok"]  # placed by hand: trusted
+    raw.setup["court_points"] = four
+    auto = analysis.build(raw, {})
+    assert not auto["calibration"]["ok"] and "too few" in auto["calibration"]["problems"][0]
+    assert auto["players"][0]["stats"]["distance_m"] is None
+    # Points that fit a camera exactly but put the floor in the wrong place: players come out giants.
+    names = ["left_key_baseline_far", "left_freethrow_line_near", "left_freethrow_line_far", "left_freethrow_circle_top",
+             "left_three_point_top", "left_corner_far"]
+    from bball_ainalyst.court import landmarks
+    import numpy as np
+    known, P = landmarks(syn.SPEC), syn.camera(0, False)
+    shrunk = []
+    for n in names:
+        x, y, z = known[n]
+        (u, v), _ = syn.project(P, (syn.RIM[0] + (x - syn.RIM[0]) / 3, syn.RIM[1] + (y - syn.RIM[1]) / 3, 0))
+        shrunk.append({"frame": 0, "name": n, "x": float(u), "y": float(v)})
+    wrong = analysis.build(raw, {"calibration": {"points": shrunk, "rims": []}})
+    problems = wrong["calibration"]["problems"]
+    assert any("m tall" in p for p in problems), problems

@@ -151,8 +151,9 @@ def holder(t):
 
 
 class Oracle:
-    def __init__(self, pan=False, coords="pixel", noise=0.0):
+    def __init__(self, pan=False, coords="pixel", noise=0.0, rim_shift=(0, 0), closeup=True):
         self.pan, self.coords, self.noise, self.requests = pan, coords, noise, []
+        self.rim_shift, self.closeup = rim_shift, closeup  # a model that misplaces the rim, and its close-up view
 
     def answer(self, stage, prompt, images, labels):
         """images: decoded frames; labels: the text before each one."""
@@ -173,7 +174,9 @@ class Oracle:
     def setup(self, prompt, images, times, labels):
         rims, marks, P0 = [], [], landmarks(SPEC)
         for i, (img, t) in enumerate(zip(images, times), 1):
-            rims.append({"image": i, "side": "left", "box": self._box(img, rim_box(t, self.pan))})
+            dx, dy = self.rim_shift
+            b = rim_box(t, self.pan)
+            rims.append({"image": i, "side": "left", "box": self._box(img, [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy])})
             for name in ("left_key_baseline_far", "left_freethrow_line_near", "left_freethrow_line_far",
                          "left_three_point_top", "left_freethrow_circle_top", "left_corner_far"):
                 (x, y), _ = project(camera(t, self.pan), P0[name])
@@ -211,6 +214,20 @@ class Oracle:
                       (21.5, "turnover", "P2", "")]
         return {"events": [{"time": t, "type": k, "player": p, "other_player": q, "points": 0, "title": k,
                             "detail": "", "severity": "low"} for t, k, p, q in all_events if times[0] <= t < times[0] + 8]}
+
+    def rim(self, prompt, images, times, labels):
+        out = []
+        for i, (img, t, label) in enumerate(zip(images, times, labels), 1):
+            x1, x2, y1, y2 = map(int, re.search(r"x (\d+)-(\d+), y (\d+)-(\d+)", label).groups())
+            b = rim_box(t, self.pan)
+            cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+            seen = bool(self.closeup and x1 < cx < x2 and y1 < cy < y2)
+            h, w = img.shape[:2]
+            k = (1000 / w, 1000 / h) if self.coords == "norm1000" else (1, 1)
+            box = [float(v) for v in ((b[0] - x1) / (x2 - x1) * w * k[0], (b[1] - y1) / (y2 - y1) * h * k[1],
+                   (b[2] - x1) / (x2 - x1) * w * k[0], (b[3] - y1) / (y2 - y1) * h * k[1])]
+            out.append({"image": i, "ring_visible": seen, "box": box if seen else []})
+        return {"closeups": out}
 
     def report(self, prompt, images, times, labels):
         return {"headline": "Good", "summary": "Two good shots <b>from range</b>.",

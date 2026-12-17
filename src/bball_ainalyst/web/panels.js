@@ -22,9 +22,31 @@ export function renderBelow() {
   if (state.tab !== 'court') { state.setup = null; state.view.screen.classList.remove('placing') }
   const tabs = {players: 'Players', shots: `Shots (${r.shots.length})`, events: `Events (${r.events.length})`, court: 'Court setup'}
   const body = {players: playersTab, shots: shotsTab, events: eventsTab, court: courtTab}[state.tab]()
-  box.replaceChildren(h('p', {class: 'muted', style: 'margin-bottom:10px'}, r.summary), cards(r), costLine(state.project),
+  box.replaceChildren(h('p', {class: 'muted', style: 'margin-bottom:10px'}, r.summary), ...checks(r), cards(r), costLine(state.project),
     h('div', {class: 'tabs', role: 'tablist'}, Object.entries(tabs).map(([k, t]) => h('button', {role: 'tab', 'aria-selected': String(state.tab === k),
       onclick: () => { state.tab = k; renderBelow(); state.view.draw() }}, t))), body)
+}
+
+// Warnings about the rim and the court fit, with the way out.
+function checks(r) {
+  const c = r.calibration, d = c.rim_doubt, out = []
+  const toCourt = () => { state.tab = 'court'; renderBelow(); state.view.draw() }
+  if (d) out.push(h('div', {class: 'note stack', style: 'margin-bottom:12px'},
+    h('p', {}, h('b', {}, 'The shots may be wrong. '), `The ball's path points at a rim in another place: ${d.decided} shot${d.decided === 1 ? '' : 's'} can be judged there, against ${d.current ?? 'none'} at the rim in use.`),
+    h('div', {class: 'row'}, h('button', {class: 'primary', onclick: guard(() => useSuggestedRim(d))}, 'Use the suggested rim'),
+      h('button', {onclick: toCourt}, 'Mark it myself'))))
+  if (c.problems.length) out.push(h('div', {class: 'note', style: 'margin-bottom:12px'},
+    h('b', {}, c.ok ? 'This court setup looks wrong: ' : 'No court map: '), `${c.problems.join('; ')}. `,
+    c.ok ? 'Positions, distances and speeds are shown but unreliable. ' : 'Positions, distances and speeds need a court you can trust. ',
+    h('button', {class: 'quiet', onclick: toCourt}, 'Open Court setup')))
+  if (c.rim_corrected) out.push(h('p', {class: 'muted small', style: 'margin-bottom:10px'}, 'The rim was moved to where a close-up and the ball\'s path agree.'))
+  return out
+}
+
+async function useSuggestedRim(d) {
+  const keep = state.project.result.calibration.rims.filter(q => q.side !== d.side)
+  await sendEdit({calibration: {rims: [...keep, {frame: d.frame, side: d.side, x: d.x, y: d.y, w: d.w}]}})
+  toast('Rim moved. Analyse again so the new shots can be judged: unchanged requests are free.')
 }
 
 const usd = v => `$${v.toFixed(v > 0 && v < .1 ? 3 : 2)}`
@@ -86,7 +108,7 @@ function detail(p) {
   const ev = r.events.filter(e => e.player === p.id && (e.type === 'mistake' || e.type === 'good_play')), report = state.project.reports[p.id]
   return h('article', {style: 'margin-bottom:22px'}, h('div', {class: 'row', style: 'margin:8px 0 10px'}, h('i', {class: 'dot', style: `background:${teamColor(p)}`}), h('h2', {}, title(p)),
     h('span', {class: 'muted grow'}, [p.number && p.name && `#${p.number}`, p.description].filter(Boolean).join(' · ')),
-    h('button', {onclick: () => editPlayer(p)}, 'Edit player'), h('button', {onclick: guard(e => writeReport(p, e.target))}, 'Write coaching report')),
+    h('button', {onclick: () => editPlayer(p)}, 'Edit player'), h('button', {id: `report-${p.id}`, disabled: !!writing[`${state.project.id}/${p.id}`], onclick: guard(() => writeReport(p))}, writing[`${state.project.id}/${p.id}`] ? 'Writing…' : 'Write coaching report')),
     h('div', {class: 'cols'},
       block(`Grade: ${g.letter}${g.score != null ? ` (${g.score})` : ''}`, g.provisional && h('p', {class: 'muted small'}, 'Provisional: based on little evidence.'),
         g.parts.map(q => h('div', {class: 'part'}, h('div', {class: 'row'}, h('b', {class: 'grow'}, q.name), h('span', {class: 'num'}, `${q.letter} (${q.score})`)), meter(q.score), h('p', {class: 'muted small'}, q.why))),
@@ -117,14 +139,25 @@ const reportBlock = (x, link) => h('section', {class: 'panel wide stack'}, h('di
     h('a', {href: link, target: '_blank'}, 'Open to print or save as PDF'), h('a', {href: `${link}?download=true`}, 'Download report')), h('p', {}, x.summary),
   h('div', {class: 'cols'}, reportItems('Strengths', x.strengths), reportItems('To improve', x.improvements)), h('p', {class: 'muted small'}, `Limits: ${x.caveats}`))
 
-async function writeReport(p, button) {
-  const project = state.project
-  button.disabled = true
-  button.textContent = 'Writing…'
+const writing = {}  // 'video/player' -> when its report was asked for
+async function writeReport(p) {
+  const id = state.project.id, key = `${id}/${p.id}`, began = writing[key] = Date.now()
+  // Thinking models are silent for a minute or more: show that something is happening.
+  // The page can be redrawn meanwhile, so look the button up each time.
+  const button = () => document.getElementById(`report-${p.id}`) || {}
+  const tick = () => Object.assign(button(), {disabled: true, textContent: `Writing… ${Math.round((Date.now() - began) / 1000)} s`})
+  tick()
+  const timer = setInterval(tick, 1000)
+  toast('Writing the report. This can take a minute or two; you can keep using the page.')
   try {
-    project.reports[p.id] = await api('POST', `/projects/${project.id}/players/${p.id}/report`)
-    if (state.project === project) renderBelow()
-  } finally { button.disabled = false; button.textContent = 'Write coaching report' }
+    const report = await api('POST', `/projects/${id}/players/${p.id}/report`)
+    // The page may have reloaded the video meanwhile: store it in whatever copy is shown now.
+    if (state.project?.id === id) {
+      state.project.reports[p.id] = report
+      renderBelow()
+      toast('The coaching report is ready, at the bottom of the player\'s details.')
+    }
+  } finally { clearInterval(timer); delete writing[key]; Object.assign(button(), {disabled: false, textContent: 'Write coaching report'}) }
 }
 
 function editPlayer(p) {
@@ -184,7 +217,7 @@ function courtTab() {
     s('g', {class: 'lm', role: 'button', tabindex: 0, 'aria-label': words(n), onclick: () => choose(n), onkeydown: e => e.key === 'Enter' && choose(n)}, s('title', {}, words(n)),
       s('circle', {cx: x, cy: W - y, r: .7, fill: 'transparent'}),
       s('circle', {cx: x, cy: W - y, r: .3, fill: u.active === n ? '#fff' : u.points.some(p => p.name === n) ? '#19d3ae' : '#0b1016', stroke: '#19d3ae', 'stroke-width': .1})))})
-  const status = c.ok ? `Calibrated: ${c.quality} fit, average error ${c.error_px} px.` : c.n_points ? 'These points do not give a consistent camera position yet.' : 'No court points yet.'
+  const status = c.ok ? `Calibrated: ${c.quality} fit, average error ${c.error_px} px.` : c.problems.length ? `Not used: ${c.problems.join('; ')}.` : c.n_points ? 'These points do not give a consistent camera position yet.' : 'No court points yet.'
   return h('div', {class: 'cols'}, h('section', {class: 'panel stack'}, h('h2', {}, 'Court setup'), h('p', {}, status),
     c.dropped.length > 0 && h('p', {class: 'muted small'}, `Left out because they did not fit: ${c.dropped.map(words).join(', ')}.`),
     h('label', {}, 'Court type', h('select', {onchange: e => { u.court = e.target.value; u.dirty = true; redraw() }}, Object.entries(state.courts).map(([k, q]) => h('option', {value: k, selected: k === u.court}, q.name)))),
@@ -214,6 +247,11 @@ export function drawSetup(ctx, px) {
   }
   ctx.strokeStyle = ctx.fillStyle = '#ffd24a'; ctx.lineWidth = 2 * px
   for (const q of u.rims.filter(onScreen)) { ctx.beginPath(); ctx.ellipse(q.x, q.y, q.w / 2, q.w / 7, 0, 0, 7); ctx.stroke() }
+  const d = state.project.result.calibration.rim_doubt
+  if (d && state.project.result.calibration.static) {  // where the ball's path puts the rim
+    ctx.save(); ctx.setLineDash([5 * px, 4 * px]); ctx.beginPath(); ctx.ellipse(d.x, d.y, d.w / 2, d.w / 7, 0, 0, 7); ctx.stroke(); ctx.restore()
+    ctx.fillText('suggested', d.x + d.w / 2 + 6 * px, d.y + 4 * px)
+  }
   if (u.centre) { ctx.beginPath(); ctx.arc(...u.centre, 4 * px, 0, 7); ctx.fill() }
 }
 

@@ -148,3 +148,46 @@ def measure_arc(attempt: dict, flights: list[Flight], cam: CameraTrack, camera_a
             "release_height": round(float(z0), 2), "peak_height": round(float(peak), 2),
             "release_speed": round(math.hypot(vz, vs), 1), "measured_gravity": round(float(g_seen), 1),
             "points": int(keep.sum())}
+
+
+def decided(attempts: list[dict]) -> int:
+    return sum(a["local_result"] != "unclear" for a in attempts)
+
+
+def rim_from_flights(flights: list[Flight], cam: CameraTrack, fps: float, w: float, width: int) -> dict | None:
+    """The spot that explains the most attempts if the rim were there. A made shot
+    drops straight through the ring and a miss bounces off it, so the ball's own
+    arcs point at the rim. Fixed camera only: a moving one has no single spot."""
+    if not cam.static or not flights or w <= 0:
+        return None
+    cell = w / 3
+    scored = []
+    for cx, cy in {(round(x / cell), round(y / cell)) for f in flights for x, y in f.xy}:
+        x, y = cx * cell, cy * cell
+        side = "left" if x < width / 2 else "right"
+        a = find_attempts(flights, [{"frame": cam.start, "side": side, "x": x, "y": y, "w": w}], cam, fps)
+        scored.append(((decided(a), sum(q["local_result"] == "made" for q in a)), x, y, side))
+    best = max(scored)
+    if best[0][0] < 2:
+        return None
+    # Neighbouring cells tie: take the middle of the ones next to the best.
+    near = [s for s in scored if s[0] == best[0] and math.hypot(s[1] - best[1], s[2] - best[2]) < 1.5 * w]
+    return {"frame": cam.start, "side": best[3], "x": round(float(np.mean([s[1] for s in near])), 1),
+            "y": round(float(np.mean([s[2] for s in near])), 1), "w": round(w, 1),
+            "decided": best[0][0], "made": best[0][1]}
+
+
+def rim_doubt(hint: dict | None, rims: list[dict], flights: list[Flight], cam: CameraTrack, fps: float) -> dict | None:
+    """The suggested rim when the ball's arcs disagree with the rim in use, else None."""
+    if not hint:
+        return None
+    same = rim_at([r for r in rims if r["side"] == hint["side"]], cam, hint["frame"])
+    current = None
+    if same:
+        r = same[0]
+        if math.hypot(r["x"] - hint["x"], r["y"] - hint["y"]) < 0.6 * max(r["w"], hint["w"]):
+            return None
+        current = decided(find_attempts(flights, [r | {"frame": hint["frame"]}], cam, fps))
+        if hint["decided"] < max(3, 2 * current + 1):
+            return None
+    return {**hint, "current": current}

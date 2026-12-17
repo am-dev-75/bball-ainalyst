@@ -155,3 +155,12 @@ def report_prompt(payload: str) -> str:
 {payload}
 
 Use only the numbers and events given. Refer to moments by their time in seconds. Say plainly when the sample is too small to conclude anything, and put the main limits in "caveats". Give two to four strengths and two to four improvements if the data supports them, each improvement with one concrete drill. Units are metric. Write for the player: direct, specific and plain."""
+
+
+RIM_SCHEMA = obj(closeups=arr(obj(image=INT, ring_visible=BOOL, box=BOX)))
+
+
+def rim_prompt(n: int, note: str) -> str:
+    return f"""These {n} images are close-ups cut from one frame of a basketball video. {note}
+
+For each image, say whether the orange ring of a basketball hoop is visible, and if so give the box of the ring only: not the net, the backboard or the support. If no ring is visible, give an empty box."""

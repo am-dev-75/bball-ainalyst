@@ -6,6 +6,12 @@
       "runtimeExecutable": ".venv/bin/python",
       "runtimeArgs": ["tests/demo.py"],
       "port": 8322
+    },
+    {
+      "name": "demo-bad-rim",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": ["tests/demo.py", "--bad-rim"],
+      "port": 8322
     }
   ]
 }

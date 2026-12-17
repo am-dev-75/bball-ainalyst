@@ -77,7 +77,7 @@ class Pipeline:
         cam = motion.track_camera(self.proxy, self.start, self.end, say("Reading camera movement"), self.check)
         blobs = motion.find_ball_blobs(self.proxy, cam, self.end, fps, say("Following the ball"), self.check)
         flights = motion.find_flights(blobs, cam, fps)
-        setup = self._setup(cam)
+        setup = self._setup(cam, flights)
         keys = keyframe_numbers(self.start, self.end, fps, self.settings["sample_fps"])
         if setup["scene"] == "not_basketball":
             keys = []
@@ -101,7 +101,7 @@ class Pipeline:
             return self.info.width / 1000, self.info.height / 1000
         return self.info.width / size[0], self.info.height / size[1]
 
-    def _setup(self, cam: CameraTrack) -> dict:
+    def _setup(self, cam: CameraTrack, flights: list[Flight]) -> dict:
         self.progress("Understanding the scene", 0)
         # One frame from the middle of each of the longest camera shots, then evenly spread ones.
         seg_ids, counts = np.unique(cam.segment, return_counts=True)
@@ -140,6 +140,7 @@ class Pipeline:
                 if len(same) > 1:
                     rims = [r for r in rims if r["side"] != side] + [{**same[0], **{
                         k: round(float(np.median([r[k] for r in same])), 1) for k in "xyw"}}]
+        rims, rim_check = self._check_rim(cam, flights, rims)
         ids = set()
         players = []
         for p in out["players"]:
@@ -147,7 +148,58 @@ class Pipeline:
                 ids.add(p["id"])
                 players.append(p)
         return {"scene": out["scene"], "court_type": out["court_type"], "summary": out["summary"],
-                "teams": out["teams"], "players": players, "rim_points": rims, "court_points": points}
+                "teams": out["teams"], "players": players, "rim_points": rims, "court_points": points, "rim_check": rim_check}
+
+    def _check_rim(self, cam: CameraTrack, flights: list[Flight], rims: list[dict]) -> tuple[list[dict], dict]:
+        """Compare the rim the model placed with the one the ball's arcs point at. When
+        they disagree, a close-up of each spot settles it; else the user is asked."""
+        sizes = [r["w"] for r in rims] or [2.2 * float(np.median([f.diameter for f in flights]))] if flights else []
+        hint = shots.rim_from_flights(flights, cam, self.info.fps, float(np.median(sizes)) if sizes else 0, self.info.width)
+        doubt = shots.rim_doubt(hint, rims, flights, cam, self.info.fps)
+        check = {"hint": hint, "corrected": False, "closeup": None}
+        if not doubt:
+            return rims, check
+        self.progress("Checking the rim", 0)
+        first = next((r for r in rims if r["side"] == doubt["side"]), None)
+        n = first["frame"] if first else self.start + (self.end - self.start) // 2
+        frame = video.grab(self.proxy, [n]).get(n)
+        if frame is None:
+            return rims, check
+        spots = [doubt] + ([first] if first else [])
+        crops = [self._closeup(frame, s["x"], s["y"], max(2.5 * s["w"], 96)) for s in spots]
+        size = crops[0][1]
+        out = self.session.infer(InferenceRequest(
+            "rim", stages.SYSTEM, stages.rim_prompt(len(crops), stages.coords_note(self.coords, *size)),
+            stages.RIM_SCHEMA,
+            [Image(img, f"Close-up {i}: x {o[0]}-{o[0] + round(z[0] * o[2])}, y {o[1]}-{o[1] + round(z[1] * o[2])} of the frame "
+                        f"(t={n / self.info.fps:.2f}s)") for i, (img, z, o) in enumerate(crops, 1)]))
+        found = {}
+        for c in out["closeups"]:
+            if 1 <= c["image"] <= len(crops) and c["ring_visible"] and len(c["box"]) == 4 and c["box"][2] > c["box"][0]:
+                _, (cw, ch), (ox, oy, s) = crops[c["image"] - 1]
+                kx, ky = (cw / 1000, ch / 1000) if self.coords == "norm1000" else (1, 1)
+                x1, y1, x2, y2 = c["box"]
+                found[c["image"]] = (ox + (x1 + x2) / 2 * kx * s, oy + (y1 + y2) / 2 * ky * s, (x2 - x1) * kx * s)
+        ring = found.get(1)
+        # The arcs give the spot only to a cell or so; the close-up places the ring itself.
+        confirmed = ring is not None and math.hypot(ring[0] - doubt["x"], ring[1] - doubt["y"]) < doubt["w"] + 12
+        check["closeup"] = "confirmed" if confirmed else "not_confirmed"
+        if confirmed:
+            w = ring[2] if 0.5 * doubt["w"] < ring[2] < 2 * doubt["w"] else doubt["w"]
+            check["corrected"] = True
+            rims = [r for r in rims if r["side"] != doubt["side"]] + [
+                {"frame": n, "side": doubt["side"], "x": round(ring[0], 1), "y": round(ring[1], 1), "w": round(w, 1)}]
+        return rims, check
+
+    def _closeup(self, frame, cx, cy, half):
+        """A crop around (cx, cy), its size as sent, and (left, top, frame pixels per sent pixel)."""
+        h, w = frame.shape[:2]
+        x1, x2 = int(max(0, cx - half)), int(min(w, cx + half))
+        y1, y2 = int(max(0, cy - half)), int(min(h, cy + half))
+        part = frame[y1:max(y2, y1 + 8), x1:max(x2, x1 + 8)]
+        s = 512 / max(part.shape[:2])
+        img = cv2.resize(part, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC if s > 1 else cv2.INTER_AREA)
+        return video.jpeg(img), (img.shape[1], img.shape[0]), (x1, y1, 1 / s)
 
     def _detect(self, keys: list[int], setup: dict):
         size = self._size(self.settings["image_edge"])
@@ -282,7 +334,7 @@ def player_report(session: InferenceSession, result: dict, pid: str) -> dict:
                       for s in result["shots"] if s["player"] == pid],
             "events": [e for e in result["events"] if pid in (e["player"], e["other_player"])]}
     return session.infer(InferenceRequest("report", stages.SYSTEM, stages.report_prompt(json.dumps(data, indent=1)),
-                                          stages.REPORT_SCHEMA, effort="medium"))
+                                          stages.REPORT_SCHEMA, effort="low"))  # writing from numbers needs little thought
 
 
 # --- storage ---

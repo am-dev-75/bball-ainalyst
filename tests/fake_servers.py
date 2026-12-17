@@ -29,7 +29,8 @@ def _unpack(parts):
 
 def stage_of(schema):
     keys = set(schema["properties"])
-    for stage, mark in (("setup", "landmarks"), ("track", "frames"), ("shot", "is_shot"), ("events", "events"), ("report", "headline")):
+    for stage, mark in (("setup", "landmarks"), ("track", "frames"), ("shot", "is_shot"), ("events", "events"), ("report", "headline"),
+                        ("rim", "closeups")):
         if mark in keys:
             return stage
     raise AssertionError(keys)

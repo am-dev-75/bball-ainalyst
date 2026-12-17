@@ -40,6 +40,7 @@ class Calibration:
         self.rims = cal["rims"] if "rims" in cal else raw.setup.get("rim_points", [])
         self.points = cal["points"] if "points" in cal else raw.setup.get("court_points", [])
         self.manual = "points" in cal
+        self.problems: list[str] = []
         self.base: dict[int, tuple[int, Camera]] = {}
         self.dropped: list[str] = []
         self._H: dict[int, np.ndarray | None] = {}
@@ -72,7 +73,48 @@ class Calibration:
                 names.remove(worst)
                 self.dropped.append(worst)
             if best and best.error_px <= 0.03 * raw.width:
-                self.base[seg] = (ref, best)
+                trouble = self._doubts(len(names), seg, ref, best)
+                self.problems += trouble
+                if self.manual or not trouble:
+                    self.base[seg] = (ref, best)
+        self.rim_doubt = None if "rims" in cal else shots.rim_doubt(
+            rim_hint(raw), self.rims, raw.flights, raw.cam, raw.fps)
+        check = raw.setup.get("rim_check") or {}
+        self.rim_corrected = bool(check.get("corrected")) and "rims" not in cal
+
+    def _doubts(self, n_points: int, seg: int, ref: int, camera: Camera) -> list[str]:
+        """Reasons a court fit cannot be right, though it matches the points it was given."""
+        out = []
+        if not self.manual and n_points < 5:
+            # Four points fit some camera almost exactly whether or not they are right.
+            out.append(f"only {n_points} court points were read, too few to check each other")
+        heights = self._player_heights(seg, ref, camera)
+        if len(heights) >= 5:
+            tall = float(np.median(heights))
+            if not 1.3 < tall < 2.5:
+                out.append(f"players would be {tall:.1f} m tall on this court")
+        return out
+
+    def _player_heights(self, seg: int, ref: int, camera: Camera) -> list[float]:
+        """Height in metres that puts each player box top above its feet."""
+        raw, out = self.raw, []
+        for k in raw.keyframes:
+            if not raw.cam.has(k) or int(raw.cam.segment[k - raw.cam.start]) != seg:
+                continue
+            P = raw.cam.between(ref, k) @ camera.P
+            H = ground_homography(P)
+            for d in raw.dets.get(k, []):
+                x1, y1, x2, y2 = d["box"]
+                if y1 < 3 or y2 > raw.height - 3:
+                    continue
+                feet = to_court(H, (x1 + x2) / 2, y2)
+                if feet is None:
+                    continue
+                base, up = P @ np.array([*feet, 0, 1.0]), P[:, 2]
+                den = up[1] - y1 * up[2]
+                if abs(den) > 1e-12:
+                    out.append(float((y1 * base[2] - base[1]) / den))
+        return out
 
     @property
     def ok(self) -> bool:
@@ -110,7 +152,8 @@ class Calibration:
         return {"court": self.spec.key, "ok": self.ok, "quality": quality,
                 "error_px": None if err is None else round(err, 1), "points": self.points, "rims": self.rims,
                 "static": self.cam.static, "dropped": self.dropped, "manual": self.manual, "n_points": len(names),
-                "segments": int(self.cam.segment.max()) + 1, "calibrated_segments": len(self.base)}
+                "segments": int(self.cam.segment.max()) + 1, "calibrated_segments": len(self.base),
+                "problems": self.problems, "rim_doubt": self.rim_doubt, "rim_corrected": self.rim_corrected}
 
     def grid(self, n: int) -> list[list[list[float]]]:
         """Court lines projected into frame n, to check the calibration by eye."""
@@ -262,6 +305,23 @@ def ball_path(scene: Scene) -> dict[int, tuple[float, float]]:
                 path[s] = (p[0] + w * (q[0] - p[0]), p[1] + w * (q[1] - p[1]))
         path[f.frames[-1]] = f.xy[-1]
     return path
+
+
+_hints: dict[int, dict | None] = {}
+
+
+def rim_hint(raw: Raw) -> dict | None:
+    """Saved by the pipeline; worked out once for videos analysed before it was."""
+    check = raw.setup.get("rim_check")
+    if check is not None:
+        return check.get("hint")
+    if id(raw) not in _hints:
+        rims = raw.setup.get("rim_points", [])
+        w = float(np.median([r["w"] for r in rims])) if rims else \
+            2.2 * float(np.median([f.diameter for f in raw.flights])) if raw.flights else 0
+        _hints.clear()
+        _hints[id(raw)] = shots.rim_from_flights(raw.flights, raw.cam, raw.fps, w, raw.width)
+    return _hints[id(raw)]
 
 
 def build(raw: Raw, edits: dict) -> dict:

@@ -25,7 +25,9 @@ if __name__ == "__main__":
         pan = "--pan" in sys.argv
         clip = Path(tmp) / "demo-game.mp4"
         syn.render(clip, pan)
-        _, url = serve(syn.Oracle(pan, noise=3.0))
+        # --bad-rim: a model that misplaces the rim and cannot find it in a close-up either
+        bad = {"rim_shift": (-70, 90), "closeup": False} if "--bad-rim" in sys.argv else {}
+        _, url = serve(syn.Oracle(pan, noise=3.0, **bad))
         config.save({**config.DEFAULTS, "active": "demo", "prices": {"stand-in": [1, 5]}, "providers": [
             {"id": "demo", "kind": "openai_compatible", "name": "Stand-in (demo)", "model": "stand-in", "base_url": url + "/v1"},
             *config.DEFAULTS["providers"]]})
