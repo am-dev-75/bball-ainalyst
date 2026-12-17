@@ -10,6 +10,7 @@ import json
 import math
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
@@ -28,6 +29,7 @@ class InferenceRequest:
     images: list[Image] = field(default_factory=list)
     effort: str = "low"
     max_tokens: int = 16000
+    tick: Callable[[int], None] = lambda n: None  # call with the characters received; raises to stop
 
 
 @dataclass
@@ -85,6 +87,7 @@ class InferenceProvider(ABC):
 
     # Image sizing. Boxes come back in the pixels the model saw, so images must be
     # sent at a size the service will not shrink behind our back.
+    time_limit = 600.0  # seconds for one request, retries included
     patch = 28
     token_factor = 1.0
 

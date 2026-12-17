@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import time
 from pathlib import Path
 
 import jsonschema
@@ -46,10 +47,15 @@ class InferenceSession:
         self.cancel = cancel or threading.Event()
         self.usage, self.calls, self.cached = Usage(), 0, 0
         self._lock = threading.Lock()
+        self._live: dict[int, list] = {}  # requests under way: [start time, characters received]
         cache_dir.mkdir(parents=True, exist_ok=True)
 
     def summary(self) -> dict:
-        return {"input_tokens": self.usage.input_tokens, "output_tokens": self.usage.output_tokens,
+        with self._lock:
+            live = list(self._live.values())
+        return {"waiting": len(live), "waiting_s": round(time.monotonic() - min(x[0] for x in live)) if live else 0,
+                "receiving_tokens": sum(x[1] for x in live) // 4,  # about four characters each
+                "input_tokens": self.usage.input_tokens, "output_tokens": self.usage.output_tokens,
                 "calls": self.calls, "cached_calls": self.cached, "cost_usd": cost(self.usage, self.price),
                 "provider": self.provider.config.name, "model": self.provider.config.model}
 
@@ -66,6 +72,41 @@ class InferenceSession:
             self.usage.input_tokens += usage.input_tokens
             self.usage.output_tokens += usage.output_tokens
             self.calls += 1
+
+    def _call(self, request: InferenceRequest):
+        """Run one request so that Stop and the time limit work even while the server is silent."""
+        live, done, box, given_up = [time.monotonic(), 0], threading.Event(), {}, threading.Event()
+
+        def tick(chars: int):
+            live[1] += chars
+            if given_up.is_set():
+                raise Cancelled
+
+        def work():
+            try:
+                box["result"] = self.provider.infer(InferenceRequest(**{**request.__dict__, "tick": tick}))
+            except BaseException as e:
+                box["error"] = e
+            done.set()
+
+        with self._lock:
+            self._live[id(live)] = live
+        try:
+            threading.Thread(target=work, daemon=True).start()
+            while not done.wait(0.2):
+                if self.cancel.is_set():
+                    raise Cancelled
+                if time.monotonic() - live[0] > self.provider.time_limit:
+                    raise ProviderError(f"{self.provider.config.model} did not finish an answer within "
+                                        f"{self.provider.time_limit / 60:.0f} minutes ({request.stage}). Try another model, "
+                                        "or fewer frames per request. Finished requests are cached.")
+        finally:
+            given_up.set()
+            with self._lock:
+                self._live.pop(id(live), None)
+        if "error" in box:
+            raise box["error"]
+        return box["result"]
 
     def infer(self, request: InferenceRequest) -> dict:
         path = self.cache_dir / f"{self._key(request)}.json"
@@ -85,7 +126,7 @@ class InferenceSession:
                 request = InferenceRequest(**{**request.__dict__, "prompt":
                                               f"{original}\n\nYour previous answer was rejected: {error}"})
             try:
-                result = self.provider.infer(request)
+                result = self._call(request)
             except BadOutput as e:
                 self._bill(e.usage)
                 error = str(e)

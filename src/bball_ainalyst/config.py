@@ -4,6 +4,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 from dataclasses import asdict, fields
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -53,6 +54,12 @@ def load() -> dict:
     if path.exists():
         s.update(json.loads(path.read_text("utf-8")))
     return split_local(s)
+
+
+def usual_coords(model: str) -> str:
+    """The scale a model family normally uses for boxes."""
+    m = model.lower()
+    return "norm1000" if re.search(r"gemini|gemma|qwen", m) and not re.search(r"qwen-?2", m) else "pixel"
 
 
 def is_local(url: str) -> bool:

@@ -77,6 +77,8 @@ class AnthropicProvider(InferenceProvider):
                     system=request.system, output_config=output,
                     messages=[{"role": "user", "content": content}],
                 ) as stream:
+                    for event in stream:
+                        request.tick(len(getattr(event, "text", "") or "") if event.type == "text" else 0)
                     return stream.get_final_message()
             except anthropic.BadRequestError as e:
                 if "effort" in str(e).lower() and not self._no_effort:

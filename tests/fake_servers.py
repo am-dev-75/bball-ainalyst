@@ -79,10 +79,18 @@ class Handler(BaseHTTPRequestHandler):
             schema = (body["response_format"]["json_schema"]["schema"] if body.get("response_format")
                       else json.loads(prompt[prompt.rindex("matches this schema:\n") + 21:]))
             text = json.dumps(s.oracle.answer(stage_of(schema), prompt, images, labels))
-            self._json({"id": "c", "object": "chat.completion", "created": 0, "model": body["model"],
-                        "choices": [{"index": 0, "finish_reason": "stop",
-                                     "message": {"role": "assistant", "content": f"Sure!\n```json\n{text}\n```" if s.no_schema else text}}],
-                        "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}})
+            assert body["stream"]
+            text = f"Sure!\n```json\n{text}\n```" if s.no_schema else text
+            base = {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": body["model"]}
+            chunks = [{"delta": {"role": "assistant", "content": "", "reasoning": "hmm"}}] + [
+                {"delta": {"content": text[i:i + 400]}} for i in range(0, len(text), 400)] + [{"delta": {}, "finish_reason": "stop"}]
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for c in chunks:
+                self.wfile.write(f"data: {json.dumps({**base, 'choices': [{'index': 0, 'finish_reason': None, **c}]})}\n\n".encode())
+            usage = {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}
+            self.wfile.write(f"data: {json.dumps({**base, 'choices': [], 'usage': usage})}\n\ndata: [DONE]\n\n".encode())
 
     def _anthropic(self, body, oracle):
         if self.server.no_effort and "effort" in body["output_config"]:

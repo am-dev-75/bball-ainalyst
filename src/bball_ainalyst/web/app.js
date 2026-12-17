@@ -62,7 +62,7 @@ async function openSettings() {
   const active = h('select', {}, cfg.providers.map(p => h('option', {value: p.id, selected: p.id === cfg.active}, p.name)))
   const readers = []
   const blocks = cfg.providers.map(p => {
-    const compatible = p.kind === 'openai_compatible', keyless = compatible && p.id !== 'gateway', models = h('select', {size: '7', 'aria-label': 'Available models', onchange: () => { model.value = models.value }})
+    const compatible = p.kind === 'openai_compatible', keyless = compatible && p.id !== 'gateway', models = h('select', {size: '7', 'aria-label': 'Available models', onchange: () => { model.value = models.value; suit() }})
     const filter = h('input', {type: 'search', placeholder: 'Filter the list, for example qwen', oninput: () => fill()})
     const status = h('p', {class: 'small', 'aria-live': 'polite', hidden: true})
     const picker = h('div', {class: 'stack', hidden: true}, h('label', {}, 'Available models (USD per million tokens: input / output)', filter, models))
@@ -82,9 +82,11 @@ async function openSettings() {
     // Lists that can already be read are shown without asking.
     if (p.key_source || (p.id === cfg.active && keyless)) list().catch(e => say(e.message, true))
     const key = h('input', {type: 'password', autocomplete: 'off', placeholder: p.key_source ? `In use: ${p.key_source}` : keyless ? 'Often not needed' : 'Paste your key'})
-    const model = h('input', {value: p.model || '', placeholder: 'Model name', oninput: () => { models.value = model.value }})
+    const model = h('input', {value: p.model || '', placeholder: 'Model name', oninput: () => { models.value = model.value; suit() }})
     const url = h('input', {value: p.base_url || '', placeholder: p.id === 'gateway' ? 'https://openrouter.ai/api/v1' : compatible ? 'http://localhost:11434/v1' : 'Default'})
     const coords = h('select', {}, h('option', {value: 'pixel', selected: p.coords !== 'norm1000'}, 'Pixels'), h('option', {value: 'norm1000', selected: p.coords === 'norm1000'}, '0–1000 (Qwen-VL, Gemini)'))
+    // The scale follows the model family; it can still be changed by hand afterwards.
+    const suit = () => { if (compatible) coords.value = /gemini|gemma|qwen/i.test(model.value) && !/qwen-?2/i.test(model.value) ? 'norm1000' : 'pixel' }
     const parallel = h('input', {type: 'number', min: '1', max: '16', value: String(p.concurrency || 4)}), forget = h('input', {type: 'checkbox'})
     readers.push(() => ({id: p.id, kind: p.kind, name: p.name, model: model.value.trim(), base_url: url.value.trim(), coords: coords.value, concurrency: +parallel.value,
       ...(key.value ? {api_key: key.value.trim()} : forget.checked && {api_key: ''})}))
@@ -148,7 +150,8 @@ function showJob(box, job) {
     h('div', {class: 'row'}, h('b', {class: 'grow'}, job.stage), u && h('span', {class: 'muted num'},
       `${u.calls} requests${u.cached_calls ? `, ${u.cached_calls} from cache` : ''}${u.cost_usd != null ? ` · about $${u.cost_usd.toFixed(2)}` : ''}`),
       job.kind === 'analysis' && h('button', {onclick: guard(() => api('POST', `/projects/${state.project.id}/cancel`))}, 'Stop')),
-    h('progress', {max: 1, value: job.fraction})))
+    h('progress', {max: 1, value: job.fraction}),
+    u?.waiting > 0 && h('p', {class: 'muted small num'}, `${u.model} has been working on ${u.waiting === 1 ? 'a request' : `${u.waiting} requests`} for ${u.waiting_s} s${u.receiving_tokens ? ` · about ${u.receiving_tokens.toLocaleString()} tokens received` : ' · no answer yet'}`)))
 }
 
 function poll(id, box) {

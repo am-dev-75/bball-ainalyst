@@ -47,6 +47,8 @@ class _OpenAIBase(InferenceProvider):
             raise ProviderError(f"{self.service} error {e.status_code}: {e.message}") from e
         except openai.APIConnectionError as e:
             raise ProviderError(f"Could not reach {self.config.base_url or self.service}.") from e
+        except openai.OpenAIError as e:  # for example a failure reported in the middle of an answer
+            raise ProviderError(f"{self.service} error: {e}") from e
         try:
             return InferenceResult(parse_json(text), usage, model)
         except ValueError as e:
@@ -143,6 +145,11 @@ class OpenAICompatibleProvider(_OpenAIBase):
 
     service = "The inference server"
 
+    def __init__(self, config):
+        super().__init__(config)
+        if not self._openrouter:
+            self.time_limit = 1800.0  # local models can be slow
+
     def default_key(self):
         return "not-needed"  # local servers ignore it, the SDK requires one
 
@@ -175,26 +182,46 @@ class OpenAICompatibleProvider(_OpenAIBase):
             if self._openrouter:
                 # Otherwise it may pick a host that silently ignores the JSON schema.
                 extra["extra_body"] = {"provider": {"require_parameters": True}}
+                if "effort" not in self._dropped:  # without it, some models think for minutes
+                    extra["extra_body"]["reasoning"] = {"effort": request.effort}
+            if "usage" not in self._dropped:
+                extra["stream_options"] = {"include_usage": True}
             try:
-                r = self.client.chat.completions.create(
-                    model=self.config.model, max_tokens=request.max_tokens,
+                return self._read(request, self.client.chat.completions.create(
+                    model=self.config.model, max_tokens=request.max_tokens, stream=True,
                     messages=[{"role": "system", "content": request.system},
-                              {"role": "user", "content": content}], **extra)
+                              {"role": "user", "content": content}], **extra))
             except (openai.BadRequestError, openai.UnprocessableEntityError) as e:
                 words = ("response_format", "json_schema", "schema", "json_object", "grammar", "format")
-                if self._retry_without(e, {"json_schema": words, "json_object": words}):
+                if self._retry_without(e, {"usage": ("stream_options",), "effort": ("reasoning", "effort"),
+                                           "json_schema": words, "json_object": words}):
                     continue
                 raise
             except openai.NotFoundError as e:
                 # OpenRouter: the model exists, but no host offers this kind of JSON output.
-                if self._openrouter and self._retry_without(e, {"json_schema": ("parameters",), "json_object": ("parameters",)}):
+                if self._openrouter and self._retry_without(e, {
+                        "effort": ("parameters",), "json_schema": ("parameters",), "json_object": ("parameters",)}):
                     continue
                 raise
-            if not hasattr(r, "choices"):
-                raise self._not_an_api()
-            if not r.choices:
-                raise BadOutput("The server returned no answer.")
-            usage = Usage(r.usage.prompt_tokens, r.usage.completion_tokens) if r.usage else Usage()
-            if r.choices[0].finish_reason == "length":
-                raise BadOutput("The reply was cut off at the token limit. Use fewer frames per request.", usage)
-            return r.choices[0].message.content or "", usage, r.model or self.config.model
+
+    def _read(self, request, stream) -> tuple[str, Usage, str]:
+        text, usage, model, finish, any_chunk = [], Usage(), self.config.model, None, False
+        with stream:
+            for chunk in stream:
+                any_chunk, model = True, chunk.model or model
+                if chunk.usage:
+                    usage = Usage(chunk.usage.prompt_tokens or 0, chunk.usage.completion_tokens or 0)
+                received = 0
+                for choice in chunk.choices or []:
+                    finish = choice.finish_reason or finish
+                    d = choice.delta
+                    if d and d.content:
+                        text.append(d.content)
+                    thought = getattr(d, "reasoning", None) or getattr(d, "reasoning_content", None) or ""
+                    received += len((d and d.content) or "") + len(thought)
+                request.tick(received)
+        if not any_chunk:
+            raise self._not_an_api()
+        if finish == "length":
+            raise BadOutput("The reply was cut off at the token limit. Use fewer frames per request.", usage)
+        return "".join(text), usage, model

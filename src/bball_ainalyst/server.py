@@ -276,7 +276,8 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
         provider = create_provider(ProviderConfig(**{**c.__dict__, "api_key": c.api_key or "estimate"}))
         info = video.VideoInfo(meta["video"]["width"], meta["video"]["height"], meta["video"]["fps"], meta["video"]["frames"])
         return {**pipeline.estimate(provider, info, a, b, s, price(s, c.model)), "provider": c.name, "model": c.model,
-                "base_url": c.base_url, "max_cost": s["max_cost"]}
+                "base_url": c.base_url, "max_cost": s["max_cost"],
+                "coords_doubt": c.kind == "openai_compatible" and c.coords == "pixel" and config.usual_coords(c.model) != "pixel"}
 
     @app.post("/api/projects/{pid}/analyze")
     def analyze(pid: str, body: dict):

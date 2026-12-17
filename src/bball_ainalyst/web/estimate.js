@@ -21,6 +21,7 @@ export function estimateText(e) {
     ` · ${e.frames} frames · about ${e.requests} requests · ${e.provider}, ${e.model}`),
     known && e.max_cost > 0 && hi > e.max_cost && h('p', {class: 'note small'},
       `This may reach your spending limit of $${e.max_cost.toFixed(2)} and stop before it finishes. Choose a shorter part or a cheaper model, or raise the limit in Settings.`),
+    e.coords_doubt && h('p', {class: 'note small'}, 'This kind of model usually gives positions on a 0–1000 scale, but Settings says Pixels. Players would probably be marked in the wrong place. Change "Coordinates used" in Settings first.'),
     h('p', {class: 'muted small'}, `A rough estimate: it grows with the number of players and how much the model reasons.${known && e.max_cost ? ` The run stops at $${e.max_cost.toFixed(2)}.` : ''}`)].filter(Boolean)
 }
 
