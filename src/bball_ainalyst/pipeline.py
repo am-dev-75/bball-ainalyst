@@ -13,8 +13,9 @@ import numpy as np
 
 from . import analysis, motion, shots, stages, video
 from .motion import CameraTrack, Flight
-from .providers import CutOff, Image, InferenceRequest, Interrupted
-from .providers.session import Cancelled, InferenceSession
+from .checkpoints import NoCheckpoints
+from .providers import CutOff, Image, InferenceRequest, Interrupted, ProviderError
+from .providers.session import BudgetExceeded, Cancelled, InferenceSession
 
 EVENT_WINDOW = 8.0  # seconds
 EVENT_EDGE = 896
@@ -46,8 +47,10 @@ def estimate(provider, info: video.VideoInfo, start: int, end: int, settings: di
 
 class Pipeline:
     def __init__(self, proxy: Path, session: InferenceSession, settings: dict, start: int, end: int,
-                 edits: dict, progress=lambda stage, f: None):
+                 edits: dict, progress=lambda stage, f: None, store=None):
         self.proxy, self.session, self.settings = proxy, session, settings
+        self.store = store or NoCheckpoints()
+        self.gaps: list[dict] = []
         self.start, self.end, self.edits, self.progress = start, end, edits, progress
         self.info = video.probe(proxy)
         self.provider = session.provider
@@ -57,37 +60,64 @@ class Pipeline:
         if self.session.cancel.is_set():
             raise Cancelled
 
-    def _parallel(self, stage: str, jobs: list, work) -> list:
-        """Run work(job) concurrently, keep order, stop at the first error."""
-        results, done = [None] * len(jobs), 0
-        self.progress(stage, 0)
-        with ThreadPoolExecutor(max(1, self.provider.config.concurrency)) as pool:
-            futures = {pool.submit(work, j): i for i, j in enumerate(jobs)}
-            try:
-                for f in as_completed(futures):
-                    results[futures[f]] = f.result()
-                    done += 1
-                    self.progress(stage, done / len(jobs))
-            except BaseException:
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
+    MAX_FAILURES_IN_A_ROW = 5
+
+    def _parallel(self, stage: str, jobs: list, work, describe) -> list:
+        """Run work(job) concurrently and keep order. A job the model keeps failing does
+        not stop the others: it is tried once more at the end, then left as a gap with
+        None for its result. Many failures in a row mean the service itself is down, and
+        stop the run; so do Stop and the spending limit."""
+        results, failed = [None] * len(jobs), {}
+        for attempt in (1, 2):
+            todo = [i for i in range(len(jobs)) if attempt == 1 or i in failed]
+            if not todo:
+                break
+            label = stage if attempt == 1 else f"{stage}: trying {len(todo)} failed part{'s' if len(todo) > 1 else ''} again"
+            self.progress(label, 0)
+            done, in_a_row = 0, 0
+            with ThreadPoolExecutor(max(1, self.provider.config.concurrency)) as pool:
+                futures = {pool.submit(work, jobs[i]): i for i in todo}
+                try:
+                    for f in as_completed(futures):
+                        i = futures[f]
+                        try:
+                            results[i] = f.result()
+                            failed.pop(i, None)
+                            in_a_row = 0
+                        except BudgetExceeded:
+                            raise
+                        except ProviderError as e:
+                            failed[i], in_a_row = e, in_a_row + 1
+                            if in_a_row >= self.MAX_FAILURES_IN_A_ROW:
+                                raise ProviderError(f"Stopped after {in_a_row} requests in a row failed ({stage}). "
+                                                    f"The last error: {e}") from e
+                        done += 1
+                        self.progress(label, done / len(todo))
+                except BaseException:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise
+        for i, e in sorted(failed.items()):
+            self.gaps.append({**describe(jobs[i]), "error": str(e)[:300]})
         return results
 
     def run(self) -> analysis.Raw:
         info, fps = self.info, self.info.fps
         say = lambda stage: (lambda f: self.progress(stage, f))
-        cam = motion.track_camera(self.proxy, self.start, self.end, say("Reading camera movement"), self.check)
-        blobs = motion.find_ball_blobs(self.proxy, cam, self.end, fps, say("Following the ball"), self.check)
+        cam = motion.track_camera(self.proxy, self.start, self.end, say("Reading camera movement"), self.check,
+                                  self.store)
+        blobs = motion.find_ball_blobs(self.proxy, cam, self.end, fps, say("Following the ball"), self.check,
+                                       self.store)
         flights = motion.find_flights(blobs, cam, fps)
         setup = self._setup(cam, flights)
         keys = keyframe_numbers(self.start, self.end, fps, self.settings["sample_fps"])
         if setup["scene"] == "not_basketball":
             keys = []
         dets, balls = self._detect(keys, setup)
+        keys = [k for k in keys if k in dets]  # frames the model could not do are left out, not shown as empty
         flow = motion.propagate_boxes(self.proxy, keys, {k: [d["box"] for d in v] for k, v in dets.items()},
-                                      self.check, say("Joining player tracks"))
+                                      self.check, say("Joining player tracks"), self.store)
         raw = analysis.Raw(info.width, info.height, fps, self.start, self.end, cam, setup, keys, dets, balls,
-                           flow, flights, {}, [])
+                           flow, flights, {}, [], self.gaps)
         scene = analysis.Scene(raw, self.edits)
         raw.verdicts = self._judge_shots(scene)
         raw.events = self._events(scene) if keys else []
@@ -170,11 +200,18 @@ class Pipeline:
         spots = [doubt] + ([first] if first else [])
         crops = [self._closeup(frame, s["x"], s["y"], max(2.5 * s["w"], 96)) for s in spots]
         size = crops[0][1]
-        out = self.session.infer(InferenceRequest(
-            "rim", stages.SYSTEM, stages.rim_prompt(len(crops), stages.coords_note(self.coords, *size)),
-            stages.RIM_SCHEMA,
-            [Image(img, f"Close-up {i}: x {o[0]}-{o[0] + round(z[0] * o[2])}, y {o[1]}-{o[1] + round(z[1] * o[2])} of the frame "
-                        f"(t={n / self.info.fps:.2f}s)") for i, (img, z, o) in enumerate(crops, 1)]))
+        try:  # a check that cannot be done leaves the warning to the user
+            out = self.session.infer(InferenceRequest(
+                "rim", stages.SYSTEM, stages.rim_prompt(len(crops), stages.coords_note(self.coords, *size)),
+                stages.RIM_SCHEMA,
+                [Image(img, f"Close-up {i}: x {o[0]}-{o[0] + round(z[0] * o[2])}, y {o[1]}-{o[1] + round(z[1] * o[2])} of the frame "
+                            f"(t={n / self.info.fps:.2f}s)") for i, (img, z, o) in enumerate(crops, 1)]))
+        except BudgetExceeded:
+            raise
+        except ProviderError as e:
+            self.gaps.append({"stage": "rim", "from": round(n / self.info.fps, 1), "to": round(n / self.info.fps, 1),
+                              "error": str(e)[:300]})
+            return rims, check
         found = {}
         for c in out["closeups"]:
             if 1 <= c["image"] <= len(crops) and c["ring_visible"] and len(c["box"]) == 4 and c["box"][2] > c["box"][0]:
@@ -250,12 +287,16 @@ class Pipeline:
                 dets[k] = found
                 if f["ball"]["visible"]:
                     balls[k] = {"x": round(f["ball"]["x"] * sx, 1), "y": round(f["ball"]["y"] * sy, 1)}
+            for k in group:  # an image the answer skipped: nobody seen there
+                dets.setdefault(k, [])
             return dets, balls
 
+        span = lambda g: {"stage": "players", "from": round(g[0] / fps, 1), "to": round(g[-1] / fps, 1)}
         dets, balls = {}, {}
-        for d, b in self._parallel("Finding players and ball", groups, work):
-            dets.update(d)
-            balls.update(b)
+        for part in self._parallel("Finding players and ball", groups, work, span):
+            if part:
+                dets.update(part[0])
+                balls.update(part[1])
         return dets, balls
 
     def _judge_shots(self, scene: analysis.Scene) -> dict[str, dict]:
@@ -284,7 +325,8 @@ class Pipeline:
             return a["key"], self.session.infer(InferenceRequest(
                 "shot", stages.SYSTEM, stages.shot_prompt(count, len(images) - count), stages.SHOT_SCHEMA, images))
 
-        return dict(self._parallel("Judging shots", scene.attempts, work)) if scene.attempts else {}
+        span = lambda a: {"stage": "shot", "key": a["key"], "from": round(a["frame"] / fps, 1), "to": round(a["frame"] / fps, 1)}
+        return dict(r for r in self._parallel("Judging shots", scene.attempts, work, span) if r)
 
     def _crop(self, frame, cx, cy, half) -> bytes:
         h, w = frame.shape[:2]
@@ -322,7 +364,8 @@ class Pipeline:
                 stages.EVENTS_SCHEMA, images, effort="medium"))
             return [e for e in out["events"] if t0 - 0.6 <= e["time"] <= t1 + 0.6]
 
-        return sorted((e for part in self._parallel("Reading the play", windows, work) for e in part),
+        span = lambda g: {"stage": "events", "from": round(g[0] / fps, 1), "to": round(g[-1] / fps, 1)}
+        return sorted((e for part in self._parallel("Reading the play", windows, work, span) if part for e in part),
                       key=lambda e: e["time"])
 
     def _tagged(self, frame, n, scene):
@@ -359,7 +402,7 @@ def save_raw(raw: analysis.Raw, folder: Path) -> None:
     np.savez_compressed(folder / "camera.npz", to_ref=raw.cam.to_ref, segment=raw.cam.segment,
                         start=raw.cam.start, static=raw.cam.static)
     body = {k: getattr(raw, k) for k in ("width", "height", "fps", "start", "end", "setup", "keyframes", "dets",
-                                         "balls", "verdicts", "events")}
+                                         "balls", "verdicts", "events", "gaps")}
     body["flow"] = {k: [[[round(v, 1) for v in b] for b in path] for path in paths] for k, paths in raw.flow.items()}
     body["flights"] = [f.to_dict() for f in raw.flights]
     tmp = folder / "raw.json.tmp"
@@ -376,4 +419,4 @@ def load_raw(folder: Path) -> analysis.Raw | None:
     ints = lambda d: {int(k): v for k, v in d.items()}
     return analysis.Raw(b["width"], b["height"], b["fps"], b["start"], b["end"], cam, b["setup"], b["keyframes"],
                         ints(b["dets"]), ints(b["balls"]), ints(b["flow"]),
-                        [Flight.from_dict(f) for f in b["flights"]], b["verdicts"], b["events"])
+                        [Flight.from_dict(f) for f in b["flights"]], b["verdicts"], b["events"], b.get("gaps", []))

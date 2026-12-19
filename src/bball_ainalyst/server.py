@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+from contextlib import asynccontextmanager
 import re
 import shutil
 import threading
@@ -20,6 +21,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import analysis, config, export as exporter, pipeline, report as report_page, video
+from .checkpoints import Checkpoints
+from .keepawake import awake
 from .court import SPECS, landmarks
 from .providers import PROVIDERS, ProviderConfig, ProviderError, create_provider
 from .providers.session import Cancelled, InferenceSession, price_for
@@ -96,7 +99,8 @@ class Store:
 
         def run():
             try:
-                work(job)
+                with awake:  # hours of work must not stop because the computer went to sleep
+                    work(job)
             except Cancelled:
                 job.error = "The video export was stopped." if kind == "video" else \
                     "Cancelled. Finished requests are cached, so a new run continues from here."
@@ -113,7 +117,16 @@ class Store:
 
 
 def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]")) -> FastAPI:
-    app, store = FastAPI(title="Bball AInalyst", docs_url=None, redoc_url=None, openapi_url=None), Store()
+    on_start = []
+
+    @asynccontextmanager
+    async def lifespan(_):
+        for hook in on_start:
+            hook()
+        yield
+
+    app = FastAPI(title="Bball AInalyst", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    store = Store()
     app.state.store = store
 
     @app.middleware("http")
@@ -297,12 +310,28 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
 
     @app.post("/api/projects/{pid}/analyze")
     def analyze(pid: str, body: dict):
+        a, b = bounds(store.read(pid), body.get("range"))
+        return start_analysis(pid, a, b).public()
+
+    def start_analysis(pid: str, a: int, b: int, resumed: bool = False) -> Job:
         meta, s = store.read(pid), config.load()
-        a, b = bounds(meta, body.get("range"))
         provider = create_provider(config.provider_config(s))
         folder = store.folder(pid)
 
         def work(job: Job):
+            if resumed:
+                job.progress("Resuming the analysis that was interrupted", 0)
+            # Marked until the run ends in any way the app sees. A mark left behind means the
+            # app itself stopped (closed, crashed, computer restarted): it resumes on next start.
+            store.change(pid, lambda m: m.update(pending={"range": [a, b]}))
+            try:
+                analyse(job)
+            finally:
+                store.change(pid, lambda m: m.pop("pending", None))
+
+        def analyse(job: Job):
+            pieces = Checkpoints(folder, a, b)
+            pieces.begin()
             job.session = InferenceSession(provider, config.data_dir() / "cache", price(s, provider.config.model),
                                            s["max_cost"] or None, job.cancel)
             began, finished = time.time(), False
@@ -312,7 +341,8 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
                                   **job.session.summary()})
 
             try:
-                raw = pipeline.Pipeline(folder / "proxy.mp4", job.session, s, a, b, meta["edits"], job.progress).run()
+                raw = pipeline.Pipeline(folder / "proxy.mp4", job.session, s, a, b, meta["edits"], job.progress,
+                                        pieces).run()
                 finished = True
             finally:
                 store.change(pid, note)
@@ -323,8 +353,21 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
                 store.results.pop(pid, None)
                 store.change(pid, lambda m: m.update(reports={}, range=[a / raw.fps, b / raw.fps]))
                 store.result(pid)
+            if not raw.gaps:  # kept otherwise, so trying the missing parts again redoes no local work
+                pieces.clear()
 
-        return store.start(pid, "analysis", work).public()
+        return store.start(pid, "analysis", work)
+
+    def resume_interrupted():
+        for path in store.root.glob("*/project.json"):
+            try:
+                meta = json.loads(path.read_text("utf-8"))
+                if meta.get("pending") and meta.get("video"):
+                    start_analysis(meta["id"], *meta["pending"]["range"], resumed=True)
+            except Exception:  # one broken project must not keep the others from resuming
+                traceback.print_exc()
+
+    on_start.append(resume_interrupted)
 
     @app.post("/api/projects/{pid}/cancel")
     def cancel(pid: str):

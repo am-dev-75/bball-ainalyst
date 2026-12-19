@@ -11,6 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .checkpoints import CHUNK, NoCheckpoints, fingerprint
 from .video import read_frames
 
 WORK_EDGE = 1280
@@ -42,16 +43,39 @@ def warp(H: np.ndarray, x: float, y: float) -> tuple[float, float]:
     return float(q[0] / q[2]), float(q[1] / q[2])
 
 
-def track_camera(path: Path, start: int, end: int, on_progress=lambda f: None, check=lambda: None) -> CameraTrack:
+def track_camera(path: Path, start: int, end: int, on_progress=lambda f: None, check=lambda: None,
+                 store=None) -> CameraTrack:
     """Each frame is first placed by its movement since the previous one, then
-    registered directly against a stored anchor frame, so errors do not add up."""
+    registered directly against a stored anchor frame, so errors do not add up.
+    The state is saved after each piece, so a stopped run continues from there."""
+    store = store or NoCheckpoints()
     prev, to_ref, seg, moves = None, [], [], []
     current, segment, scale = np.eye(3), 0, 1.0  # current: small-image pixels -> segment start
     anchors: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []  # image, features, placement
-    for n, frame in read_frames(path, start, end):
+    first = start
+    if (s := store.load_arrays("camera")) is not None and int(s["start"]) == start and int(s["next"]) <= end:
+        first, to_ref, seg, moves = int(s["next"]), list(s["to_ref"]), list(s["seg"]), list(s["moves"])
+        current, segment, scale = s["current"], int(s["segment"]), float(s["scale"])
+        prev = s["prev"] if s["prev"].size else None
+        cuts = np.cumsum(s["counts"])[:-1]
+        anchors = list(zip(s["anchor_images"], np.split(s["anchor_points"], cuts), s["anchor_places"]))
+
+    def save(n):
+        store.save_arrays(
+            "camera", start=start, next=n, to_ref=np.array(to_ref).reshape(-1, 3, 3), seg=np.array(seg, int),
+            moves=np.array(moves, float), current=current, segment=segment, scale=scale,
+            prev=prev if prev is not None else np.zeros(0, np.uint8),
+            counts=np.array([len(a[1]) for a in anchors], int),
+            anchor_images=np.array([a[0] for a in anchors]) if anchors else np.zeros((0, 1, 1), np.uint8),
+            anchor_points=np.concatenate([a[1] for a in anchors]) if anchors else np.zeros((0, 1, 2), np.float32),
+            anchor_places=np.array([a[2] for a in anchors]) if anchors else np.zeros((0, 3, 3)))
+
+    for n, frame in read_frames(path, first, end):
         if n % 30 == 0:
             check()
             on_progress((n - start) / (end - start))
+        if n > first and (n - start) % CHUNK == 0:
+            save(n)
         scale = min(1.0, 640 / max(frame.shape[:2]))
         g = cv2.cvtColor(cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         fresh = prev is None
@@ -75,6 +99,7 @@ def track_camera(path: Path, start: int, end: int, on_progress=lambda f: None, c
         to_ref.append(np.linalg.inv(S) @ current @ S)
         seg.append(segment)
         prev = g
+    save(start + len(seg))
     static = segment == 0 and (not moves or float(np.percentile(moves, 97)) < 0.35)
     if static and to_ref:  # a slow drift of a tripod still counts as movement
         corner = [warp(to_ref[-1], x, 100) for x in (100, 500)]
@@ -143,13 +168,22 @@ class Flight:
 
 
 def find_ball_blobs(path: Path, cam: CameraTrack, end: int, fps: float,
-                    on_progress=lambda f: None, check=lambda: None) -> dict[int, list]:
+                    on_progress=lambda f: None, check=lambda: None, store=None) -> dict[int, list]:
     """Small compact moving blobs per frame as (x, y, diameter), in video pixels."""
-    start, blobs = cam.start, {}
-    if cam.static:
-        source = _static_masks(path, start, end)
-    else:
-        source = _moving_masks(path, cam, end, fps)
+    store, start, blobs = store or NoCheckpoints(), cam.start, {}
+    for a in range(start, end, CHUNK):
+        b = min(end, a + CHUNK)
+        name = f"blobs-{a}-{b}-{'static' if cam.static else 'moving'}"
+        part = store.load(name)
+        if part is None:
+            source = _static_masks(path, start, end, a, b) if cam.static else _moving_masks(path, cam, end, fps, a, b)
+            part = {n: found for n, found in _blobs(source, start, end, on_progress, check)}
+            store.save(name, part)
+        blobs.update({int(n): [tuple(f) for f in found] for n, found in part.items()})
+    return blobs
+
+
+def _blobs(source, start, end, on_progress, check):
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     for n, mask, scale in source:
         if n % 30 == 0:
@@ -165,8 +199,7 @@ def find_ball_blobs(path: Path, cam: CameraTrack, end: int, fps: float,
         if len(found) > 40:  # crowd noise: keep the most ball-like sizes
             med = np.median([f[2] for f in found])
             found = sorted(found, key=lambda f: abs(f[2] - med))[:40]
-        blobs[n] = found
-    return blobs
+        yield n, found
 
 
 def _work(frame):
@@ -174,31 +207,48 @@ def _work(frame):
     return (frame if scale == 1.0 else cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)), scale
 
 
-def _static_masks(path, start, end):
+def _static_masks(path, start, end, first, stop):
+    """Masks of frames first..stop-1 against a background that is the median of the
+    samples from two blocks before to two after. A second reader runs ahead to
+    collect those samples, and only the ones still needed are kept, so memory
+    does not grow with the length of the video."""
     block = 150
-    samples = {}
-    for n, frame in read_frames(path, start, end):
-        if (n - start) % 15 == 0:
-            samples[n] = _work(frame)[0]
-    keys = sorted(samples)
+    samples, read_to = {}, start + max(0, (first - start) // block - 2) * block
+    ahead = read_frames(path, read_to, end)
+
+    def fill(hi):
+        nonlocal read_to
+        while read_to < min(hi, end):
+            item = next(ahead, None)
+            if item is None:
+                read_to = end
+                return
+            n, frame = item
+            read_to = n + 1
+            if (n - start) % 15 == 0:
+                samples[n] = _work(frame)[0]
+
     bg, bg_block = None, None
-    for n, frame in read_frames(path, start, end):
+    for n, frame in read_frames(path, first, stop):
         img, scale = _work(frame)
         b = (n - start) // block
         if b != bg_block:
             lo, hi = start + (b - 2) * block, start + (b + 3) * block
-            near = [k for k in keys if lo <= k < hi]
+            fill(hi)
+            for k in [k for k in samples if k < lo]:
+                del samples[k]
+            near = sorted(k for k in samples if lo <= k < hi)
             if len(near) > 25:
                 near = [near[i] for i in np.linspace(0, len(near) - 1, 25).astype(int)]
             bg, bg_block = np.median(np.stack([samples[k] for k in near]), 0).astype(np.uint8), b
         yield n, (cv2.absdiff(img, bg).max(2) > 28).astype(np.uint8), scale
 
 
-def _moving_masks(path, cam, end, fps):
-    """Three-frame differencing after undoing the camera movement."""
+def _moving_masks(path, cam, end, fps, first, stop):
+    """Three-frame differencing after undoing the camera movement, for frames first..stop-1."""
     gap = max(2, round(fps / 10))
     window = []
-    for n, frame in read_frames(path, cam.start, end):
+    for n, frame in read_frames(path, max(cam.start, first - gap), min(end, stop + gap)):
         img, scale = _work(frame)
         window.append((n, cv2.GaussianBlur(img, (3, 3), 0)))
         if len(window) < 2 * gap + 1:
@@ -216,7 +266,7 @@ def _moving_masks(path, cam, end, fps):
             diff = cv2.absdiff(cur, aligned).max(2)
             diff[cv2.erode(valid, np.ones((7, 7), np.uint8)) == 0] = 0
             masks.append(diff)
-        if len(masks) == 2:
+        if len(masks) == 2 and first <= mid < stop:
             yield mid, (np.minimum(*masks) > 30).astype(np.uint8), scale
         window.pop(0)
 
@@ -311,12 +361,29 @@ def _extend(blobs, cam, n0, step, p, q, r, unit, fps) -> Flight | None:
 # --- carrying boxes between keyframes --------------------------------------
 
 def propagate_boxes(path: Path, keyframes: list[int], boxes: dict[int, list], check=lambda: None,
-                    on_progress=lambda f: None) -> dict[int, list[list]]:
+                    on_progress=lambda f: None, store=None) -> dict[int, list[list]]:
     """For each keyframe k with boxes, follow every box to the next keyframe with
-    optical flow. Returns {k: [[box at k, k+1, ... next keyframe], ...]}."""
-    out, prev, live, k_idx = {}, None, [], 0
-    if len(keyframes) < 2:
-        return out
+    optical flow. Returns {k: [[box at k, k+1, ... next keyframe], ...]}.
+    Each piece of keyframes is saved with the boxes it started from."""
+    store, out = store or NoCheckpoints(), {}
+    i = 0
+    while i < len(keyframes) - 1:
+        j = i + 1
+        while j < len(keyframes) - 1 and keyframes[j] - keyframes[i] < CHUNK:
+            j += 1
+        keys = keyframes[i:j + 1]  # the piece ends at the keyframe where the next one starts
+        name = f"flow-{keys[0]}-{keys[-1]}-{fingerprint([boxes.get(k, []) for k in keys])}"
+        part = store.load(name)
+        if part is None:
+            part = _propagate(path, keys, boxes, check, lambda f: on_progress((i + f * (j - i)) / len(keyframes)))
+            store.save(name, part)
+        out.update({int(k): v for k, v in part.items()})
+        i = j
+    return out
+
+
+def _propagate(path, keyframes, boxes, check, on_progress):
+    out, prev, live = {}, None, []
     keyset = {k: i for i, k in enumerate(keyframes)}
     for n, frame in read_frames(path, keyframes[0], keyframes[-1] + 1):
         small_scale = min(1.0, 960 / max(frame.shape[:2]))

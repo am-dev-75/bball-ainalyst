@@ -227,3 +227,36 @@ def test_old_combined_entry_is_split(client, url, target):
     shown = client.get("/api/settings").json()
     client.put("/api/settings", json={"active": target, "providers": shown["providers"]})  # saved once from the page
     assert config.provider_config(config.load()).api_key == KEY
+
+
+def test_an_interrupted_analysis_resumes_when_the_app_starts(client, tmp_path):
+    """The app was closed half way: the next start carries on by itself."""
+    clip = tmp_path / "game.mp4"
+    syn.render(clip)
+    server, url = serve(syn.Oracle())
+    settings(client, api_key=KEY, base_url=url + "/v1")
+    pid = client.post("/api/projects/open", json={"path": str(clip)}).json()["id"]
+    assert not wait(client, pid)["error"]
+    meta_file = config.data_dir() / "projects" / pid / "project.json"
+    meta = json.loads(meta_file.read_text())
+    meta["pending"] = {"range": [0, meta["video"]["frames"]]}  # as a run leaves it when the app dies
+    meta_file.write_text(json.dumps(meta))
+
+    with TestClient(create_app(), base_url="http://localhost:8321") as restarted:
+        job = wait(restarted, pid)
+        assert not job["error"] and job["kind"] == "analysis"
+        page = restarted.get(f"/api/projects/{pid}").json()
+        assert page["result"]["players"] and page["result"]["gaps"] == []
+    assert "pending" not in json.loads(meta_file.read_text())
+    assert not (meta_file.parent / "work").exists()  # finished pieces are cleared once nothing is missing
+    server.shutdown()
+
+
+def test_keep_awake_while_working():
+    from bball_ainalyst.keepawake import KeepAwake
+    k = KeepAwake()
+    with k:
+        with k:  # nested jobs share one request
+            first = k._proc
+        assert k._proc is first
+    assert not k.active

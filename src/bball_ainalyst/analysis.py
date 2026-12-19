@@ -4,7 +4,7 @@
 No inference happens here, so edits take effect at once and cost nothing."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -30,6 +30,8 @@ class Raw:
     flights: list[Flight]
     verdicts: dict[str, dict]
     events: list[dict]
+    # Parts the model could not do even after asking again: {stage, from, to (s), error, key}
+    gaps: list[dict] = field(default_factory=list)
 
 
 class Calibration:
@@ -330,6 +332,9 @@ def build(raw: Raw, edits: dict) -> dict:
     scene = Scene(raw, edits)
     fps, t = raw.fps, lambda n: round(n / raw.fps, 2)
     shot_list, event_list = stats.collect(scene)
+    unchecked = {g.get("key") for g in raw.gaps if g["stage"] == "shot"}
+    for s in shot_list:
+        s["unchecked"] = s["key"] in unchecked
     by_player = stats.player_stats(scene, shot_list, event_list)
     solo = raw.setup.get("scene") == "solo_shooting" or len(scene.players) <= 1
     players = []
@@ -355,6 +360,7 @@ def build(raw: Raw, edits: dict) -> dict:
         "ball": {"frames": bf, "xy": [[round(v) for v in ball[n]] for n in bf]},
         "holder": [[t(k), pid] for k, pid in sorted(scene.holder.items())],
         "calibration": scene.cal.describe(),
+        "gaps": raw.gaps,
         "court": {"length": spec.length, "width": spec.width, "name": spec.name,
                   "lines": [[[round(float(x), 2), round(float(y), 2)] for x, y in l] for l in court_lines(spec)],
                   "rims": {s: rim_position(spec, s) for s in ("left", "right")}},

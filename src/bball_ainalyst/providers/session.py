@@ -127,7 +127,7 @@ class InferenceSession:
                 return self._call(request)
             except Interrupted as e:
                 if wait is None:
-                    raise Interrupted(f"The server broke off the answer {len(self.retry_waits) + 1} times ({request.stage}): {e} "
+                    raise Interrupted(f"The server broke off the answer {len(self.retry_waits) + 1} times ({request.stage}): {str(e).rstrip('.')}. "
                                       "This is usually a passing problem of the service. Finished requests are cached, "
                                       "so trying again later continues from here; another model may also help.") from e
                 if self.cancel.wait(wait):

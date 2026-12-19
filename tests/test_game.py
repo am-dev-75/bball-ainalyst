@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """End to end on the synthetic game, through the real SDKs and HTTP."""
 import math
+import re
 
 import pytest
 import synthetic as syn
 from fake_servers import serve
 
-from bball_ainalyst import analysis, pipeline, video
+from bball_ainalyst import analysis, checkpoints, motion, pipeline, video
 from bball_ainalyst.providers import ProviderConfig, create_provider
-from bball_ainalyst.providers.session import InferenceSession
+from bball_ainalyst.providers.session import Cancelled, InferenceSession
 
 SETTINGS = {"sample_fps": 2.0, "frames_per_request": 6, "image_edge": 1280}
 
@@ -102,6 +103,58 @@ def test_broken_off_replies_are_asked_again_then_split(clips, tmp_path):
     assert server.breaks == 3 * groups  # each group of 6 asked three times, then split into halves that work
     check(result)
 
+
+
+def times(labels):
+    return [float(re.search(r"t=([\d.]+)s", s)[1]) for s in labels]
+
+
+def test_parts_the_model_keeps_failing_are_left_out(clips, tmp_path):
+    """Frames around 13 s and the first shot always fail: the rest is analysed and the gaps are named."""
+    def fail(stage, labels):
+        t = times(labels)
+        return (stage == "track" and any(12.9 < x < 13.1 for x in t)) or (stage == "shot" and min(t) < 8)
+
+    raw, result, _, server = run(clips[False], tmp_path, "openai_compatible", fail=fail)
+    gaps = {g["stage"]: g for g in result["gaps"]}
+    assert set(gaps) == {"players", "shot"} and gaps["players"]["from"] <= 13 <= gaps["players"]["to"]
+    assert "broke off" in gaps["players"]["error"]
+    assert 13 * syn.FPS not in raw.keyframes and len(raw.keyframes) > 40  # left out, not shown as an empty court
+    shots = result["shots"]
+    assert [s["result"] for s in shots] == ["made", "missed", "made"]  # the first from the ball's path alone
+    assert [s["unchecked"] for s in shots] == [True, False, False]
+    assert {p["id"] for p in result["players"]} == set(syn.PATHS)
+
+
+def test_too_many_failures_in_a_row_stop_the_run(clips, tmp_path):
+    with pytest.raises(pipeline.ProviderError, match="in a row"):
+        run(clips[False], tmp_path, "openai_compatible", fail=lambda stage, labels: stage == "track")
+
+
+def test_a_stopped_run_resumes_without_redoing_local_work(clips, tmp_path, monkeypatch):
+    oracle = syn.Oracle()
+    server, url = serve(oracle)
+    provider = create_provider(ProviderConfig("x", "openai", "Fake", "fake-model", url + "/v1", "test", "pixel"))
+    pieces = checkpoints.Checkpoints(tmp_path / "project", 0, syn.SECONDS * syn.FPS)
+    pieces.begin()
+
+    def stop_at_players(stage, f):
+        if stage == "Finding players and ball":
+            raise Cancelled
+
+    session = InferenceSession(provider, tmp_path / "cache", (1, 1))
+    with pytest.raises(Cancelled):
+        pipeline.Pipeline(clips[False], session, SETTINGS, 0, syn.SECONDS * syn.FPS, {}, stop_at_players, pieces).run()
+    assert {p.suffix for p in pieces.dir.iterdir()} == {".npz", ".json"}
+
+    redone = []
+    monkeypatch.setattr(motion, "_step", lambda *a: redone.append("camera"))
+    monkeypatch.setattr(motion, "_blobs", lambda *a: redone.append("ball") or iter(()))
+    session = InferenceSession(provider, tmp_path / "cache", (1, 1))
+    raw = pipeline.Pipeline(clips[False], session, SETTINGS, 0, syn.SECONDS * syn.FPS, {}, store=pieces).run()
+    server.shutdown()
+    assert redone == [] and session.cached == 1  # the scene answer was cached, the rest is new
+    check(analysis.build(raw, {}))
 
 def test_moving_camera(clips, tmp_path):
     raw, result, _, _ = run(clips[True], tmp_path, "openai", pan=True)

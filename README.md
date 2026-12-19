@@ -80,6 +80,11 @@ To use another place for all the app's data, settings and saved keys included, s
   OpenRouter's model list. The limit does not work for models whose price is unknown; add those under `prices` in the settings file
   as `"model": [input, output]` in USD per million tokens. A coaching report is a separate small request outside that limit.
 - Answers are cached: repeating the same analysis, or continuing a stopped one, does not pay again for finished requests.
+- Long videos: the local work is saved piece by piece in the video's `work` folder, so a run that stops continues
+  from the last piece done. If the app is closed, crashes or the computer restarts during an analysis, it resumes
+  by itself at the next start. While a job runs, the computer is kept from going to sleep.
+- A request the service keeps failing on is asked again, then the analysis goes on without it. The page lists the
+  parts not analysed, with a button to try them again; many failures in a row stop the run instead.
 
 ## How far to trust it
 

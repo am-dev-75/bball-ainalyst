@@ -41,8 +41,29 @@ function checks(r) {
     h('b', {}, c.ok ? 'This court setup looks wrong: ' : 'No court map: '), `${c.problems.join('; ')}. `,
     c.ok ? 'Positions, distances and speeds are shown but unreliable. ' : 'Positions, distances and speeds need a court you can trust. ',
     h('button', {class: 'quiet', onclick: toCourt}, 'Open Court setup')))
+  if (r.gaps?.length) out.push(gapsNote(r.gaps))
   if (c.rim_corrected) out.push(h('p', {class: 'muted small', style: 'margin-bottom:10px'}, 'The rim was moved to where a close-up and the ball\'s path agree.'))
   return out
+}
+
+// Parts the model could not do even after asking again. The analysis went on without them.
+const GAP_NAMES = {players: 'players and ball not found', shot: 'shot not checked by the model', events: 'plays not read', rim: 'rim close-up not done'}
+function gapsNote(gaps) {
+  const span = g => g.from === g.to ? clock(g.from) : `${clock(g.from)}–${clock(g.to)}`
+  const shown = gaps.slice(0, 6).map(g => `${span(g)} ${GAP_NAMES[g.stage] || g.stage}`)
+  return h('div', {class: 'note stack', style: 'margin-bottom:12px'},
+    h('p', {}, h('b', {}, `${gaps.length} part${gaps.length === 1 ? ' was' : 's were'} not analysed. `),
+      `The model kept failing on ${gaps.length === 1 ? 'it' : 'them'}, so the analysis went on without: `,
+      shown.join('; '), gaps.length > shown.length ? `; and ${gaps.length - shown.length} more.` : '.'),
+    h('p', {class: 'muted small'}, `Last error: ${gaps[gaps.length - 1].error}`),
+    h('div', {class: 'row'}, h('button', {class: 'primary', onclick: guard(retryGaps)}, 'Try the missing parts again'),
+      h('span', {class: 'muted small'}, 'Finished parts are kept, so only the missing ones are paid for.')))
+}
+
+async function retryGaps() {
+  const p = state.project
+  await api('POST', `/projects/${p.id}/analyze`, {range: p.range})
+  await state.reopen(p.id, true)
 }
 
 async function useSuggestedRim(d) {
@@ -214,7 +235,8 @@ function shotsTab() {
     h('tbody', {}, r.shots.map(q => h('tr', {}, h('td', {}, h('button', {class: 'num', onclick: () => state.view.seek(q.time - 1)}, clock(q.time))),
       h('td', {}, h('select', {'aria-label': 'Shooter', onchange: e => edit(q, {player: e.target.value})}, h('option', {value: '', selected: !q.player}, 'Unknown'), r.players.map(p => h('option', {value: p.id, selected: p.id === q.player}, title(p))))),
       h('td', {}, h('select', {'aria-label': 'Result', onchange: e => edit(q, {result: e.target.value})}, ['made', 'missed', 'unclear'].map(x => h('option', {value: x, selected: x === q.result}, x))),
-        q.disputed && h('div', {class: 'tag warn', title: 'The model and the measured ball path disagree'}, 'check')),
+        q.disputed && h('div', {class: 'tag warn', title: 'The model and the measured ball path disagree'}, 'check'),
+        q.unchecked && h('div', {class: 'tag warn', title: 'The model could not be asked about this shot; the result comes from the ball path alone'}, 'not checked')),
       h('td', {}, words(q.type)), h('td', {}, val(q.zone)), h('td', {class: 'n'}, val(q.distance, ' m')), h('td', {class: 'n'}, val(q.arc?.release_angle, '°')), h('td', {class: 'n'}, val(q.arc?.entry_angle, '°')),
       h('td', {class: 'muted'}, [q.evidence, q.form_note].filter(Boolean).join(' ')), h('td', {}, h('button', {class: 'quiet', onclick: () => edit(q, {deleted: true})}, 'Not a shot')))))))
 }
