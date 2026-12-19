@@ -33,6 +33,27 @@ class VideoInfo:
         return self.frames / self.fps
 
 
+def stream_starts(path: Path) -> dict[str, float]:
+    """When the first video and the first audio stream begin, in seconds, as the file states them."""
+    out = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(path)], stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, errors="replace").stderr
+    starts = {}
+    for kind, start in re.findall(r"Stream #0:\d+.*?: (Video|Audio): .*?, start (-?[\d.]+)", out):
+        starts.setdefault(kind.lower(), float(start))
+    return starts
+
+
+def proxy_is_current(path: Path) -> bool:
+    """Whether a proxy has square pixels and a picture that starts at time 0. Older proxies may
+    not: browsers then show a wider picture, or another frame, than the analysis reads."""
+    out = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(path)], stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, errors="replace").stderr
+    video = next((line for line in out.splitlines() if re.search(r"Stream #0:\d+.*: Video:", line)), "")
+    sar = re.search(r"SAR (\d+):(\d+)", video)
+    start = re.search(r"start (-?[\d.]+)", video)
+    return (not sar or sar[1] == sar[2] or sar[1] == "0") and (not start or abs(float(start[1])) < 0.02)
+
+
 def make_proxy(src: Path, dst: Path, on_progress=lambda f: None) -> VideoInfo:
     cap = cv2.VideoCapture(str(src))
     src_fps = cap.get(cv2.CAP_PROP_FPS) if cap.isOpened() else 0
@@ -40,11 +61,21 @@ def make_proxy(src: Path, dst: Path, on_progress=lambda f: None) -> VideoInfo:
     fps = 30 if not src_fps or src_fps > 26 else (25 if src_fps > 24.5 else 24)
     tmp = dst.with_suffix(".part.mp4")
     e = PROXY_EDGE
+    # The picture starts at time 0, so that a browser's time and the frame number agree in every
+    # browser. Sound keeps its place against the picture: cut or delayed by the same amount.
+    starts = stream_starts(src)
+    lag = starts["audio"] - starts["video"] if {"audio", "video"} <= starts.keys() else 0.0
+    sound = "asetpts=PTS-STARTPTS" + (f",atrim=start={-lag:.3f},asetpts=PTS-STARTPTS" if lag < -0.001 else
+                                      f",adelay={round(lag * 1000)}:all=1" if lag > 0.001 else "")
     cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?",
-           "-vf", f"fps={fps},scale='if(gte(iw,ih),min({e},iw),-2)':'if(gte(iw,ih),-2,min({e},ih))',"
-                  "crop=trunc(iw/2)*2:trunc(ih/2)*2",
+           # Square pixels first: DVD and TV recordings store 16:9 or 4:3 pictures in 720x576 or 720x480
+           # pixels that players stretch when showing them. Everything here measures in pixels, the
+           # browser shows the stretched picture: both must be the same picture.
+           "-vf", f"setpts=PTS-STARTPTS,fps={fps},scale='trunc(iw*sar/2)*2':ih,setsar=1,"
+                  f"scale='if(gte(iw,ih),min({e},iw),-2)':'if(gte(iw,ih),-2,min({e},ih))',"
+                  "crop=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1",
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", str(fps), "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(tmp)]
+           "-af", sound, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(tmp)]
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     total, tail, buf = 0.0, [], b""
     while chunk := proc.stderr.read(256):

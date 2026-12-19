@@ -63,7 +63,8 @@ export function buildView(p) {
   const busy = p.job && !p.job.done
   state.clearEstimate = null
   if (!r) mapBox.append(h('h2', {}, busy ? 'Analysis running' : 'Not analysed yet'),
-    ...(busy ? [] : [h('p', {class: 'muted'}, 'Choose a part of the video to see what it would cost. A clip of 20 to 60 seconds is a good start.'), estimator(p, state.analyse)]))
+    ...(busy ? [] : [p.updated_video && h('p', {class: 'note'}, 'This video was updated: the browser showed it wider, or a few frames off, from what the analysis read, so court points could not fit. Its old results and court points were removed. Analyse it again, then set up the court if needed.'),
+      h('p', {class: 'muted'}, 'Choose a part of the video to see what it would cost. A clip of 20 to 60 seconds is a good start.'), estimator(p, state.analyse)]))
   else {
     const teamName = id => { const t = r.teams.find(t => t.id === id); const n = t?.name || (t?.jersey && `${t.jersey} jerseys`.toLowerCase()); return `Team ${id}${n ? ` (${n})` : ''}` }
     mapBox.append(h('div', {class: 'row'}, h('h2', {class: 'grow'}, 'Court map'), h('span', {class: 'muted small'}, 'Estimated positions')),

@@ -88,6 +88,9 @@ To use another place for all the app's data, settings and saved keys included, s
 - When the service cannot be reached, is overloaded or asks to slow down, the analysis waits, with longer pauses each
   time, and sends fewer requests at once until it answers again. After 30 minutes without answers it stops; finished
   requests are cached, so starting it again continues from there.
+- Videos are converted to square pixels, with the picture starting at time 0, so the browser shows exactly the
+  frame the analysis reads. DVD and TV recordings (720x576 or 720x480 shown 16:9 or 4:3) need this. Videos imported
+  by older versions are converted again at the next start; their results and court points are cleared.
 - Each analysis writes a plain text log in the video's `logs` folder: stages, retries, waits and parts left out. The
   page links to it. API keys never appear in it.
 

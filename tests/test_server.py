@@ -263,3 +263,31 @@ def test_keep_awake_while_working():
             first = k._proc
         assert k._proc is first
     assert not k.active
+
+
+def test_an_old_proxy_is_updated_when_the_app_starts(client, tmp_path):
+    """A proxy the browser showed wider than the analysis read: remade, with its results cleared."""
+    import subprocess
+
+    import imageio_ffmpeg
+    clip = tmp_path / "game.mp4"
+    syn.render(clip)
+    pid = client.post("/api/projects/open", json={"path": str(clip)}).json()["id"]
+    assert not wait(client, pid)["error"]
+    folder = config.data_dir() / "projects" / pid
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y", "-i", str(clip), "-vf", "scale=900:720,setsar=64/45",
+                    "-c:v", "libx264", str(folder / "proxy.mp4")], check=True)
+    (folder / "raw.json").write_text("{}")
+    meta = json.loads((folder / "project.json").read_text())
+    meta["edits"]["calibration"] = {"points": [{"frame": 1, "name": "center_spot", "x": 1, "y": 2}]}
+    meta["pending"] = {"range": [0, 10]}
+    (folder / "project.json").write_text(json.dumps(meta))
+
+    with TestClient(create_app(), base_url="http://localhost:8321") as restarted:
+        job = wait(restarted, pid)
+        assert not job["error"] and job["kind"] == "import"
+        page = restarted.get(f"/api/projects/{pid}").json()
+    assert page["video"]["width"] == 1280 and page["updated_video"] and not page["analysed"]
+    meta = json.loads((folder / "project.json").read_text())
+    assert "calibration" not in meta["edits"] and "pending" not in meta and not (folder / "raw.json").exists()
+    assert video.proxy_is_current(folder / "proxy.mp4")

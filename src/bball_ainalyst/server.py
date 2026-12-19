@@ -265,6 +265,7 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
                 "writing": {pl: w["began"] for (p, pl), w in store.writing.items() if p == pid and not w["done"]},
                 "video_export": (store.folder(pid) / "annotated.mp4").exists(),
                 "edited_players": list(meta["edits"].get("players", {})),
+                "updated_video": bool(meta.get("updated_video")) and not analysed,
                 "run": next((r for r in reversed(meta["runs"]) if r.get("finished", True)), None),
                 "spent": spent(meta["runs"]),
                 "result": store.result(pid) if meta["video"] else None}
@@ -391,11 +392,41 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
 
         return store.start(pid, "analysis", work)
 
+    def update_proxy(pid: str):
+        """Remake a proxy from before square pixels and a zero start. The browser showed such a
+        video wider, or some frames later, than the analysis read it: results and court points
+        from it do not match the picture, so they are cleared and the video is analysed again."""
+        folder = store.folder(pid)
+
+        def work(job: Job):
+            old, new = folder / "proxy.mp4", folder / "proxy.new.mp4"
+            info = video.make_proxy(old, new, lambda f: job.progress("Updating the video so the picture and the analysis match", f))
+            with store.lock:
+                new.replace(old)
+                for name in ("raw.json", "camera.npz", "annotated.mp4"):
+                    (folder / name).unlink(missing_ok=True)
+                shutil.rmtree(folder / "work", ignore_errors=True)
+                store.results.pop(pid, None)
+                v = {"width": info.width, "height": info.height, "fps": info.fps, "frames": info.frames,
+                     "duration": round(info.duration, 2)}
+
+                def change(m):
+                    m.update(video=v, range=[0, v["duration"]], reports={}, updated_video=True)
+                    m["edits"].pop("calibration", None)
+                    m.pop("pending", None)
+                store.change(pid, change)
+
+        store.start(pid, "import", work)
+
     def resume_interrupted():
         for path in store.root.glob("*/project.json"):
             try:
                 meta = json.loads(path.read_text("utf-8"))
-                if meta.get("pending") and meta.get("video"):
+                if not meta.get("video"):
+                    continue
+                if not video.proxy_is_current(path.parent / "proxy.mp4"):
+                    update_proxy(meta["id"])
+                elif meta.get("pending"):
                     start_analysis(meta["id"], *meta["pending"]["range"], resumed=True)
             except Exception:  # one broken project must not keep the others from resuming
                 traceback.print_exc()
