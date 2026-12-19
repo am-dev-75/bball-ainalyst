@@ -138,7 +138,7 @@ export function buildView(p) {
       const x = q.court[i][0], y = CW - q.court[i][1]
       layer.append(s('g', {style: 'cursor:pointer', onclick: () => state.pick(q.id)}, s('title', {}, title(q)),
         s('circle', {cx: x, cy: y, r: on ? .55 : .42, fill: teamColor(q), stroke: on ? '#fff' : '#0b1016', 'stroke-width': .1}),
-        s('text', {x, y: y + .17, 'font-size': .5, 'text-anchor': 'middle', fill: '#fff', 'font-weight': 700}, q.number || q.id.slice(1))))
+        s('text', {x, y: y + .17, 'font-size': .5, 'text-anchor': 'middle', fill: '#fff', 'font-weight': 700}, q.id.replace(/^P/, ''))))
     }
     if (!state.show.boxes) return
     const [x1, y1, x2, y2] = q.boxes[i], cx = (x1 + x2) / 2, bw = Math.max(1, x2 - x1)
