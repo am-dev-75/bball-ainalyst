@@ -107,7 +107,9 @@ To use another place for all the app's data, settings and saved keys included, s
 ## How far to trust it
 
 - The AI looks at 2 frames per second by default; motion in between is followed locally. Raise *Frames sent per second* for fast play.
-- Crowded play, look-alike jerseys and players leaving the view can swap identities. Merge players to repair this.
+- A player keeps his id by where he was last seen and by his jersey number when it can be read; the AI's own guess of
+  who is who only decides close calls, as it often mixes up team-mates in the same kit. Crowded play and players
+  leaving the view for long can still split one player in two or swap two. Merge players to repair this.
 - Positions, distances and speeds need a visible court and rim. Without them those numbers stay empty instead of being guessed.
 - Shot angles come from the ball's path in a single camera, assuming it flies in the plane from shooter to rim. Arcs that do
   not behave like gravity are discarded.
