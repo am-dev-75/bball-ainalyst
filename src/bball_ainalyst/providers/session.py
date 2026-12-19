@@ -8,11 +8,12 @@ import json
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import jsonschema
 
-from .base import BadOutput, CutOff, InferenceProvider, Interrupted, InferenceRequest, ProviderError, Unavailable, Usage
+from .base import capped, BadOutput, CutOff, InferenceProvider, Interrupted, InferenceRequest, ProviderError, Unavailable, Usage
 
 # USD per million tokens (input, output), from the providers' price pages, December 2026.
 # Override or extend in Settings; a model without a price shows tokens only.
@@ -220,6 +221,8 @@ class InferenceSession:
                 self.log(f"{stage}: {str(e).rstrip('. ')}. Waiting {wait:.0f} s before asking again.")
 
     def infer(self, request: InferenceRequest) -> dict:
+        # Applied before the cache key: a new ceiling must not reuse answers given with more thought.
+        request = replace(request, effort=capped(request.effort, self.provider.config.reasoning))
         path = self.cache_dir / f"{self._key(request)}.json"
         if path.exists():
             with self._lock:

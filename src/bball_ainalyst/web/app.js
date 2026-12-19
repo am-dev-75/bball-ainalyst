@@ -89,14 +89,16 @@ async function openSettings() {
     const coords = h('select', {}, h('option', {value: 'pixel', selected: p.coords !== 'norm1000'}, 'Pixels'), h('option', {value: 'norm1000', selected: p.coords === 'norm1000'}, '0–1000 (Qwen-VL, Gemini)'))
     // The scale follows the model family; it can still be changed by hand afterwards.
     const suit = () => { if (compatible) coords.value = /gemini|gemma|qwen/i.test(model.value) && !/qwen-?2/i.test(model.value) ? 'norm1000' : 'pixel' }
+    const reasoning = h('select', {tip: 'How long the model may think before answering. Thinking is most of what it writes: less of it is cheaper and, on a local server, much faster, but may be less careful.'},
+      [['', 'Automatic (each step chooses)'], ['low', 'Low'], ['off', 'Off, where the model allows']].map(([v, t]) => h('option', {value: v, selected: (p.reasoning || '') === v}, t)))
     const parallel = h('input', {type: 'number', min: '1', max: '16', value: String(p.concurrency || 4)}), forget = h('input', {type: 'checkbox'})
-    readers.push(() => ({id: p.id, kind: p.kind, name: p.name, model: model.value.trim(), base_url: url.value.trim(), coords: coords.value, concurrency: +parallel.value,
+    readers.push(() => ({id: p.id, kind: p.kind, name: p.name, model: model.value.trim(), base_url: url.value.trim(), coords: coords.value, concurrency: +parallel.value, reasoning: reasoning.value,
       ...(key.value ? {api_key: key.value.trim()} : forget.checked && {api_key: ''})}))
     const hint = {gateway: 'OpenRouter, LiteLLM, a company gateway, or any other service with an OpenAI-compatible API.',
       local: 'Ollama, vLLM, LM Studio or similar, on this computer or your network.'}[p.id]
     return h('fieldset', {}, h('legend', {}, p.name), hint && h('p', {class: 'muted small'}, hint),
       h('div', {class: 'two'}, h('label', {}, 'API key', key), h('label', {}, 'Model', model)),
-      h('div', {class: 'two'}, h('label', {}, 'Server address', url), h('label', {}, 'Coordinates used', coords), h('label', {}, 'Parallel requests', parallel)),
+      h('div', {class: 'two'}, h('label', {}, 'Server address', url), h('label', {}, 'Coordinates used', coords), h('label', {}, 'Parallel requests', parallel), h('label', {}, 'Reasoning', reasoning)),
       h('div', {class: 'row'}, h('button', {type: 'button', onclick: guard(async () => {
         say('Connecting…')
         try {

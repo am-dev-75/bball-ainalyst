@@ -40,6 +40,13 @@ The last two also read their key from `BBALL_API_KEY`.
 *Coordinates used*: most models answer in pixels. Qwen-VL and Gemini models often use a 0–1000 scale; switch if boxes are
 clearly misplaced. Anthropic and OpenAI can also be pointed at a gateway with *Server address*.
 
+*Reasoning*: how long the model may think before answering. *Automatic* lets each step choose; *Low* caps it; *Off*
+asks for none where the model allows it. Thinking is most of what a model writes, so on a local server, where output
+speed is the limit, *Low* or *Off* can make an analysis several times faster, at some cost in care. On a local server
+the setting is sent as `reasoning_effort` and, for *Off*, also as `think: false` (Ollama) and
+`chat_template_kwargs.enable_thinking: false` (Qwen-style models under vLLM, SGLang or llama.cpp). A server that
+refuses these is asked again without them. Changing it does not reuse answers given with the old setting.
+
 Saved keys go in a settings file in your user configuration folder (readable only by you on Linux and macOS), never in this project, and are
 not shown again in the browser.
 

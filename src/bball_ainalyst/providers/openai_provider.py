@@ -131,7 +131,8 @@ class OpenAIProvider(_OpenAIBase):
                     content.append({"type": "input_text", "text": img.label})
                 content.append({"type": "input_image", "image_url": _data_url(img.jpeg), "detail": detail})
             content.append({"type": "input_text", "text": request.prompt})
-            extra = {} if "effort" in self._dropped else {"reasoning": {"effort": request.effort}}
+            effort = "none" if request.effort == "off" else request.effort
+            extra = {} if "effort" in self._dropped else {"reasoning": {"effort": effort}}
             try:
                 r = self.client.responses.create(
                     model=self.config.model, instructions=request.system, store=False,
@@ -189,11 +190,19 @@ class OpenAICompatibleProvider(_OpenAIBase):
                 if "json_object" not in self._dropped:
                     extra["response_format"] = {"type": "json_object"}
             content.append({"type": "text", "text": prompt})
+            off = request.effort == "off"
             if self._openrouter:
                 # Otherwise it may pick a host that silently ignores the JSON schema.
                 extra["extra_body"] = {"provider": {"require_parameters": True}}
                 if "effort" not in self._dropped:  # without it, some models think for minutes
-                    extra["extra_body"]["reasoning"] = {"effort": request.effort}
+                    extra["extra_body"]["reasoning"] = {"enabled": False} if off else {"effort": request.effort}
+            elif self.config.reasoning and "effort" not in self._dropped:
+                # Only when asked: each local server has its own switch, and the others ignore it.
+                # reasoning_effort: Ollama, vLLM, LM Studio and others; enable_thinking: Qwen-style
+                # templates under vLLM, SGLang and llama.cpp; think: Ollama.
+                extra["extra_body"] = {"reasoning_effort": "none" if off else request.effort}
+                if off:
+                    extra["extra_body"].update(chat_template_kwargs={"enable_thinking": False}, think=False)
             if "usage" not in self._dropped:
                 extra["stream_options"] = {"include_usage": True}
             try:
@@ -203,7 +212,7 @@ class OpenAICompatibleProvider(_OpenAIBase):
                               {"role": "user", "content": content}], **extra))
             except (openai.BadRequestError, openai.UnprocessableEntityError) as e:
                 words = ("response_format", "json_schema", "schema", "json_object", "grammar", "format")
-                if self._retry_without(e, {"usage": ("stream_options",), "effort": ("reasoning", "effort"),
+                if self._retry_without(e, {"usage": ("stream_options",), "effort": ("reasoning", "effort", "think", "chat_template"),
                                            "json_schema": words, "json_object": words}):
                     continue
                 raise

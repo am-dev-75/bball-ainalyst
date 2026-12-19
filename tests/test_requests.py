@@ -28,8 +28,8 @@ def gateway(monkeypatch):
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
             s.bodies.append(body)
             if s.refuse(body):
-                raw = json.dumps({"error": {"message": "No endpoints found that can handle the requested parameters."}}).encode()
-                self.send_response(404)
+                raw = json.dumps({"error": {"message": s.refusal[1]}}).encode()
+                self.send_response(s.refusal[0])
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(raw)))
                 self.end_headers()
@@ -57,6 +57,7 @@ def gateway(monkeypatch):
     s = ThreadingHTTPServer(("127.0.0.1", 0), H)
     s.daemon_threads = True
     s.bodies, s.silent, s.pause, s.refuse = [], False, 0, lambda body: False
+    s.refusal = 404, "No endpoints found that can handle the requested parameters."
     threading.Thread(target=s.serve_forever, daemon=True).start()
     monkeypatch.setattr(OpenAICompatibleProvider, "_openrouter", True)
     s.make = lambda tmp: InferenceSession(create_provider(ProviderConfig(
@@ -118,3 +119,39 @@ def test_the_charged_cost_is_used(gateway, tmp_path):
     session.max_cost = 0.01
     with pytest.raises(ProviderError, match="spending limit"):
         session.infer(InferenceRequest("setup", "system", "another", SCHEMA))
+
+
+def local_session(gateway, monkeypatch, tmp, reasoning):
+    monkeypatch.setattr(OpenAICompatibleProvider, "_openrouter", False)
+    return InferenceSession(create_provider(ProviderConfig(
+        "l", "openai_compatible", "L", "m", f"http://127.0.0.1:{gateway.server_port}/v1", reasoning=reasoning)), tmp / "cache")
+
+
+def test_a_local_server_gets_no_reasoning_option_unless_asked(gateway, monkeypatch, tmp_path):
+    local_session(gateway, monkeypatch, tmp_path, "").infer(ASK)
+    assert not {"reasoning", "reasoning_effort", "think", "chat_template_kwargs"} & set(gateway.bodies[-1])
+
+
+def test_reasoning_can_be_held_low_or_turned_off(gateway, monkeypatch, tmp_path):
+    deep = InferenceRequest("setup", "system", "prompt", SCHEMA, effort="medium")
+    local_session(gateway, monkeypatch, tmp_path, "low").infer(deep)
+    assert gateway.bodies[-1]["reasoning_effort"] == "low"
+    local_session(gateway, monkeypatch, tmp_path, "off").infer(deep)  # asked again: not the answer given with thought
+    body = gateway.bodies[-1]
+    assert body["reasoning_effort"] == "none" and body["think"] is False
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert len(gateway.bodies) == 2
+
+
+def test_a_server_that_refuses_the_reasoning_switch_still_answers(gateway, monkeypatch, tmp_path):
+    gateway.refuse = lambda b: "think" in b
+    gateway.refusal = 400, "Unrecognized request argument supplied: think"
+    assert local_session(gateway, monkeypatch, tmp_path, "off").infer(ASK) == {"a": 1}
+    assert "think" not in gateway.bodies[-1]
+
+
+def test_openrouter_turns_reasoning_off_its_own_way(gateway, tmp_path):
+    session = gateway.make(tmp_path)
+    session.provider.config.reasoning = "off"
+    session.infer(ASK)
+    assert gateway.bodies[-1]["reasoning"] == {"enabled": False}

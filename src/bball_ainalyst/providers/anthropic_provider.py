@@ -76,7 +76,7 @@ class AnthropicProvider(InferenceProvider):
         while True:
             output = {"format": {"type": "json_schema", "schema": request.schema}}
             if not self._no_effort:
-                output["effort"] = request.effort
+                output["effort"] = "low" if request.effort == "off" else request.effort  # it cannot be turned off
             try:
                 with self.client.messages.stream(
                     model=self.config.model, max_tokens=request.max_tokens,

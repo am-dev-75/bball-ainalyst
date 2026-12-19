@@ -29,7 +29,7 @@ class InferenceRequest:
     prompt: str
     schema: dict
     images: list[Image] = field(default_factory=list)
-    effort: str = "low"
+    effort: str = "low"  # off | low | medium | high
     max_tokens: int = 16000
     splittable: bool = False  # True: a reply cut off or broken off is raised at once, for the caller to split the work
     tick: Callable[[int], None] = lambda n: None  # call with the characters received; raises to stop
@@ -110,6 +110,19 @@ class ProviderConfig:
     api_key: str = ""
     coords: str = "pixel"  # pixel | norm1000 (Qwen-VL, Gemini style)
     concurrency: int = 4
+    # The most reasoning any request may use: "" lets each step choose, "low" caps it,
+    # "off" asks for none. Reasoning is most of the output, so on a local server it is most of the time.
+    reasoning: str = ""
+
+
+EFFORTS = ("off", "low", "medium", "high")
+
+
+def capped(effort: str, cap: str) -> str:
+    """A step's effort, held to the provider's ceiling."""
+    if cap not in EFFORTS or effort not in EFFORTS:
+        return effort
+    return min(effort, cap, key=EFFORTS.index)
 
 
 class InferenceProvider(ABC):
