@@ -71,6 +71,27 @@ class Interrupted(ProviderError):
     """The server broke off the answer, or failed on its side: worth asking again."""
 
 
+# Statuses that mean "busy or down for now": the gateway or service, not the request.
+BUSY = {502, 503, 504, 529}
+
+
+class Unavailable(ProviderError):
+    """The service could not be reached, is overloaded or asks to slow down. Nothing is wrong
+    with the request: the whole analysis waits and asks again."""
+
+    def __init__(self, message: str, retry_after: float | None = None, rate_limited: bool = False):
+        super().__init__(message)
+        self.retry_after, self.rate_limited = retry_after, rate_limited
+
+
+def retry_after(e) -> float | None:
+    """The wait a service asked for in its Retry-After header, in seconds."""
+    try:
+        return min(float(e.response.headers.get("retry-after")), 3600.0)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 class BadOutput(ProviderError):
     """The model answered, but not with usable JSON. Carries usage: it was billed."""
 

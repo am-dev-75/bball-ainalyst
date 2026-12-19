@@ -7,8 +7,8 @@ from urllib.parse import urlsplit
 
 import openai
 
-from .base import (BadOutput, CutOff, Interrupted, InferenceProvider, InferenceRequest, InferenceResult,
-                   ModelInfo, ProviderError, Usage, parse_json)
+from .base import (BUSY, BadOutput, CutOff, Interrupted, InferenceProvider, InferenceRequest, InferenceResult,
+                   ModelInfo, ProviderError, Unavailable, Usage, parse_json, retry_after)
 
 
 def _data_url(jpeg: bytes) -> str:
@@ -44,12 +44,17 @@ class _OpenAIBase(InferenceProvider):
         except openai.NotFoundError as e:
             raise ProviderError(f"{self.service} does not know the model '{self.config.model}'.") from e
         except openai.RateLimitError as e:
-            raise ProviderError(f"{self.service} rate limit or quota reached: {e.message}") from e
+            if getattr(e, "code", None) == "insufficient_quota":  # waiting does not bring credit back
+                raise ProviderError(f"{self.service} quota used up: {e.message}") from e
+            raise Unavailable(f"{self.service} asks to slow down: {e.message}", retry_after(e), True) from e
         except openai.APIStatusError as e:
+            if e.status_code in BUSY:
+                raise Unavailable(f"{self.service} is busy or unavailable (error {e.status_code}): {e.message}",
+                                  retry_after(e)) from e
             kind = Interrupted if e.status_code >= 500 else ProviderError
             raise kind(f"{self.service} error {e.status_code}: {e.message}") from e
-        except openai.APIConnectionError as e:
-            raise ProviderError(f"Could not reach {self.config.base_url or self.service}.") from e
+        except openai.APIConnectionError as e:  # timeouts included
+            raise Unavailable(f"Could not reach {self.config.base_url or self.service}.") from e
         except openai.APIError as e:  # a failure reported in the middle of an answer
             raise Interrupted(f"{self.service} error: {e.message}") from e
         except openai.OpenAIError as e:

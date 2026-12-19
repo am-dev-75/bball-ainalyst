@@ -32,7 +32,9 @@ if __name__ == "__main__":
         # --flaky: a service that always fails on the frames around 13 s and on the first shot
         flaky = (lambda stage, labels: (stage == "track" and "t=13.00s" in "".join(labels))
                  or (stage == "shot" and "t=4." in "".join(labels))) if "--flaky" in sys.argv else None
-        _, url = serve(syn.Oracle(pan, noise=3.0, **bad), fail=flaky)
+        # --outage: the service refuses requests 8 to 40, as during an outage of a minute or so
+        down = (lambda n: 503 if 8 <= n < 40 else None) if "--outage" in sys.argv else None
+        _, url = serve(syn.Oracle(pan, noise=3.0, **bad), fail=flaky, down=down)
         config.save({**config.DEFAULTS, "active": "demo", "prices": {"stand-in": [1, 5]}, "providers": [
             {"id": "demo", "kind": "openai_compatible", "name": "Stand-in (demo)", "model": "stand-in", "base_url": url + "/v1"},
             *config.DEFAULTS["providers"]]})

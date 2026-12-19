@@ -85,6 +85,11 @@ To use another place for all the app's data, settings and saved keys included, s
   by itself at the next start. While a job runs, the computer is kept from going to sleep.
 - A request the service keeps failing on is asked again, then the analysis goes on without it. The page lists the
   parts not analysed, with a button to try them again; many failures in a row stop the run instead.
+- When the service cannot be reached, is overloaded or asks to slow down, the analysis waits, with longer pauses each
+  time, and sends fewer requests at once until it answers again. After 30 minutes without answers it stops; finished
+  requests are cached, so starting it again continues from there.
+- Each analysis writes a plain text log in the video's `logs` folder: stages, retries, waits and parts left out. The
+  page links to it. API keys never appear in it.
 
 ## How far to trust it
 

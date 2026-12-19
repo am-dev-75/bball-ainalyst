@@ -6,26 +6,27 @@ from __future__ import annotations
 import csv
 import io
 import json
-from contextlib import asynccontextmanager
 import re
 import shutil
 import threading
 import time
 import traceback
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import analysis, config, export as exporter, pipeline, report as report_page, video
 from .checkpoints import Checkpoints
-from .keepawake import awake
 from .court import SPECS, landmarks
+from .keepawake import awake
 from .providers import PROVIDERS, ProviderConfig, ProviderError, create_provider
 from .providers.session import Cancelled, InferenceSession, price_for
+from .runlog import RunLog
 
 WEB = Path(__file__).parent / "web"
 
@@ -35,13 +36,17 @@ class Job:
         self.kind, self.stage, self.fraction = kind, "Starting", 0.0
         self.error, self.done, self.cancel = "", False, threading.Event()
         self.session: InferenceSession | None = None
+        self.log: RunLog | None = None
 
     def progress(self, stage: str, fraction: float):
+        if self.log and stage != self.stage:
+            self.log(stage)
         self.stage, self.fraction = stage, fraction
 
     def public(self) -> dict:
         return {"kind": self.kind, "stage": self.stage, "fraction": round(self.fraction, 3), "error": self.error,
-                "done": self.done, "usage": self.session.summary() if self.session else None}
+                "done": self.done, "usage": self.session.summary() if self.session else None,
+                "log": self.log.name if self.log else None}
 
 
 class Store:
@@ -270,6 +275,13 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
         j = store.jobs.get(pid)
         return j.public() if j else None
 
+    @app.get("/api/projects/{pid}/logs/{name}")
+    def run_log(pid: str, name: str):
+        path = store.folder(pid) / "logs" / name
+        if not re.fullmatch(r"[0-9-]+-[a-z]+\.log", name) or not path.is_file():
+            raise HTTPException(404, "No such log")
+        return PlainTextResponse(path.read_text("utf-8", errors="replace"))
+
     @app.get("/api/projects/{pid}/video")
     def get_video(pid: str):
         return FileResponse(store.folder(pid) / "proxy.mp4", media_type="video/mp4")
@@ -319,13 +331,25 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
         folder = store.folder(pid)
 
         def work(job: Job):
+            job.log = log = RunLog(folder / "logs", "analysis")
+            fps = (meta.get("video") or {}).get("fps") or 1
+            log(f"Analysis of {a / fps:.1f}-{b / fps:.1f} s with {provider.config.name}, model {provider.config.model}; "
+                + ", ".join(f"{k} {s.get(k)}" for k in ("sample_fps", "frames_per_request", "image_edge", "max_cost"))
+                + f", concurrency {provider.config.concurrency}, coordinates {provider.config.coords}")
             if resumed:
+                log("Resumed by itself: the app had stopped during this analysis")
                 job.progress("Resuming the analysis that was interrupted", 0)
             # Marked until the run ends in any way the app sees. A mark left behind means the
             # app itself stopped (closed, crashed, computer restarted): it resumes on next start.
             store.change(pid, lambda m: m.update(pending={"range": [a, b]}))
             try:
                 analyse(job)
+            except Cancelled:
+                log("Stopped by the user")
+                raise
+            except BaseException as e:
+                log(f"Stopped by an error: {type(e).__name__}: {e}")
+                raise
             finally:
                 store.change(pid, lambda m: m.pop("pending", None))
 
@@ -334,11 +358,15 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
             pieces.begin()
             job.session = InferenceSession(provider, config.data_dir() / "cache", price(s, provider.config.model),
                                            s["max_cost"] or None, job.cancel)
+            job.session.log = job.log
             began, finished = time.time(), False
 
             def note(m):  # stopped runs cost money too
+                use = {k: v for k, v in job.session.summary().items()
+                       if k not in ("paused_s", "pause_reason", "unavailable_s", "parallel", "waiting", "waiting_s",
+                                    "receiving_tokens")}
                 m["runs"].append({"time": time.time(), "seconds": round(time.time() - began), "finished": finished,
-                                  **job.session.summary()})
+                                  "log": job.log.name, **use})
 
             try:
                 raw = pipeline.Pipeline(folder / "proxy.mp4", job.session, s, a, b, meta["edits"], job.progress,
@@ -355,6 +383,11 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
                 store.result(pid)
             if not raw.gaps:  # kept otherwise, so trying the missing parts again redoes no local work
                 pieces.clear()
+            u = job.session.summary()
+            job.log(f"Finished: {u['calls']} requests, {u['cached_calls']} from cache, "
+                    f"{u['input_tokens'] + u['output_tokens']} tokens, cost "
+                    + (f"${u['cost_usd']:.3f}" if u["cost_usd"] is not None else "unknown")
+                    + f"; {len(raw.gaps)} part{'' if len(raw.gaps) == 1 else 's'} left out")
 
         return store.start(pid, "analysis", work)
 

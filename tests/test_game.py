@@ -10,7 +10,7 @@ from fake_servers import serve
 
 from bball_ainalyst import analysis, checkpoints, motion, pipeline, video
 from bball_ainalyst.providers import ProviderConfig, create_provider
-from bball_ainalyst.providers.session import Cancelled, InferenceSession
+from bball_ainalyst.providers.session import Cancelled, InferenceSession, Unreachable
 
 SETTINGS = {"sample_fps": 2.0, "frames_per_request": 6, "image_edge": 1280}
 
@@ -25,13 +25,15 @@ def clips(tmp_path_factory):
     return out
 
 
-def run(clip, tmp_path, kind, pan=False, coords="pixel", noise=0.0, oracle=None, **server):
+def run(clip, tmp_path, kind, pan=False, coords="pixel", noise=0.0, oracle=None, tune=None, **server):
     oracle = oracle or syn.Oracle(pan, coords, noise)
     s, url = serve(oracle, **server)
     base = url if kind == "anthropic" else url + "/v1"
     provider = create_provider(ProviderConfig("x", kind, "Fake", "fake-model", base, "test", coords))
     session = InferenceSession(provider, tmp_path / "cache", (1, 1))
     session.retry_waits = (0, 0)
+    if tune:
+        tune(session)
     raw = pipeline.Pipeline(clip, session, SETTINGS, 0, syn.SECONDS * syn.FPS, {}).run()
     pipeline.save_raw(raw, tmp_path)
     s.shutdown()
@@ -155,6 +157,30 @@ def test_a_stopped_run_resumes_without_redoing_local_work(clips, tmp_path, monke
     server.shutdown()
     assert redone == [] and session.cached == 1  # the scene answer was cached, the rest is new
     check(analysis.build(raw, {}))
+
+@pytest.mark.parametrize("kind", ["openai_compatible", "anthropic"])
+def test_the_analysis_waits_while_the_service_is_down(clips, tmp_path, kind):
+    """Down for a while, then asking to slow down: the run waits it out and misses nothing."""
+    lines = []
+
+    def tune(session):
+        session.outage_waits, session.log = (0.3, 0.6), lines.append
+
+    down = lambda n: 503 if 4 <= n < 16 else 429 if 22 <= n < 30 else None
+    raw, result, session, server = run(clips[False], tmp_path, kind, tune=tune, down=down)
+    assert server.refused == 20 and result["gaps"] == []
+    assert any("Waiting" in x for x in lines) and any("lowered to" in x for x in lines)
+    assert any("answers again" in x for x in lines)
+    check(result)
+
+
+def test_a_long_outage_stops_the_run(clips, tmp_path):
+    def tune(session):
+        session.outage_waits, session.outage_limit = (0.2,), 1.0
+
+    with pytest.raises(Unreachable, match="unavailable for"):
+        run(clips[False], tmp_path, "openai_compatible", tune=tune, down=lambda n: 503 if n > 3 else None)
+
 
 def test_moving_camera(clips, tmp_path):
     raw, result, _, _ = run(clips[True], tmp_path, "openai", pan=True)

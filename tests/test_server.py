@@ -247,6 +247,9 @@ def test_an_interrupted_analysis_resumes_when_the_app_starts(client, tmp_path):
         assert not job["error"] and job["kind"] == "analysis"
         page = restarted.get(f"/api/projects/{pid}").json()
         assert page["result"]["players"] and page["result"]["gaps"] == []
+        log = restarted.get(f"/api/projects/{pid}/logs/{page['run']['log']}").text
+        assert "Resumed by itself" in log and "Finished" in log and "0 parts left out" in log and KEY not in log
+        assert restarted.get(f"/api/projects/{pid}/logs/..%2Fproject.json").status_code == 404
     assert "pending" not in json.loads(meta_file.read_text())
     assert not (meta_file.parent / "work").exists()  # finished pieces are cleared once nothing is missing
     server.shutdown()

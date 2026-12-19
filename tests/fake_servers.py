@@ -42,9 +42,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _json(self, body, status=200):
+    def _json(self, body, status=200, headers=None):
         raw = json.dumps(body).encode()
         self.send_response(status)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(raw)))
         self.end_headers()
@@ -62,6 +64,13 @@ class Handler(BaseHTTPRequestHandler):
         key = self.headers.get("x-api-key") or self.headers.get("authorization", "").removeprefix("Bearer ")
         if key == "bad":
             return self._json({"type": "error", "error": {"type": "authentication_error", "message": "invalid key"}}, 401)
+        with s.count_lock:
+            s.posts += 1
+            status = s.down(s.posts) if s.down else None
+        if status:  # the service is down or asks to slow down; retry-after-ms keeps the SDK's own retries quick
+            s.refused += 1
+            return self._json({"type": "error", "error": {"type": "overloaded_error", "message": f"down ({status})"}},
+                              status, {"retry-after-ms": "5", "retry-after": "0"})
         if self.path.endswith("/messages"):
             self._anthropic(body, s.oracle)
         elif self.path.endswith("/responses"):
@@ -131,9 +140,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode())
 
 
-def serve(oracle, no_schema=False, no_effort=False, cut_over=0, break_over=0, fail=None):
+def serve(oracle, no_schema=False, no_effort=False, cut_over=0, break_over=0, fail=None, down=None):
     s = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     s.oracle, s.no_schema, s.no_effort, s.bodies = oracle, no_schema, no_effort, []
     s.cut_over, s.cuts, s.break_over, s.breaks, s.fail = cut_over, 0, break_over, 0, fail
+    # down(n) -> an HTTP status to refuse the n-th request with, or None to answer it
+    s.down, s.posts, s.refused, s.count_lock = down, 0, 0, threading.Lock()
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return s, f"http://127.0.0.1:{s.server_port}"

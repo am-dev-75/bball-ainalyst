@@ -7,11 +7,12 @@ import hashlib
 import json
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import jsonschema
 
-from .base import BadOutput, CutOff, InferenceProvider, Interrupted, InferenceRequest, ProviderError, Usage
+from .base import BadOutput, CutOff, InferenceProvider, Interrupted, InferenceRequest, ProviderError, Unavailable, Usage
 
 # USD per million tokens (input, output), from the providers' price pages, December 2026.
 # Override or extend in Settings; a model without a price shows tokens only.
@@ -29,6 +30,10 @@ class Cancelled(Exception):
 
 class BudgetExceeded(ProviderError):
     pass
+
+
+class Unreachable(ProviderError):
+    """The service stayed unavailable longer than the session waits for it."""
 
 
 def price_for(model: str, overrides: dict | None = None) -> tuple[float, float] | None:
@@ -54,12 +59,22 @@ class InferenceSession:
         self.all_charged = True  # every cost so far was stated by the service itself
         self._lock = threading.Lock()
         self._live: dict[int, list] = {}  # requests under way: [start time, characters received]
+        self.log = lambda line: None  # where retries, waits and failures are written down
+        # While the service is unavailable every request waits, with longer pauses each time.
+        self._pause_until, self._pause_reason, self._outage_since, self._outage_step = 0.0, "", None, 0
+        # Requests sent at once: lowered when the service asks to slow down, raised again as answers come.
+        self._room = threading.Condition(self._lock)
+        self._allowed, self._active, self._peak, self._ok_in_a_row = None, 0, 0, 0
         cache_dir.mkdir(parents=True, exist_ok=True)
 
     def summary(self) -> dict:
         with self._lock:
             live = list(self._live.values())
-        return {"waiting": len(live), "waiting_s": round(time.monotonic() - min(x[0] for x in live)) if live else 0,
+        now = time.monotonic()
+        return {"paused_s": max(0, round(self._pause_until - now)), "pause_reason": self._pause_reason,
+                "unavailable_s": round(now - self._outage_since) if self._outage_since is not None else 0,
+                "parallel": self._allowed,
+                "waiting": len(live), "waiting_s": round(time.monotonic() - min(x[0] for x in live)) if live else 0,
                 "receiving_tokens": sum(x[1] for x in live) // 4,  # about four characters each
                 "input_tokens": self.usage.input_tokens, "output_tokens": self.usage.output_tokens,
                 "calls": self.calls, "cached_calls": self.cached, "cost_usd": self.spent if self.calls or self.price else None,
@@ -119,19 +134,90 @@ class InferenceSession:
         return box["result"]
 
     retry_waits = (3.0, 10.0)  # seconds before asking again when the server breaks off an answer
+    outage_waits = (5.0, 15.0, 30.0, 60.0, 120.0, 300.0)  # growing pauses while the service is unavailable
+    outage_limit = 1800.0  # how long to wait for it in all before giving up
 
     def _call_again(self, request: InferenceRequest):
-        """_call, asking again when the server breaks off or fails on its side."""
-        for wait in (*self.retry_waits, None):
+        """_call, asking again when the server breaks off or fails on its side, and waiting
+        for as long as the service is unavailable."""
+        breaks = 0
+        while True:
+            self._wait_for_service()
             try:
-                return self._call(request)
+                with self._slot():
+                    result = self._call(request)
+            except Unavailable as e:
+                self._unavailable(e, request.stage)
+                continue
             except Interrupted as e:
-                if wait is None:
-                    raise Interrupted(f"The server broke off the answer {len(self.retry_waits) + 1} times ({request.stage}): {str(e).rstrip('.')}. "
+                if breaks == len(self.retry_waits):
+                    self.log(f"{request.stage}: broken off again, giving up on this request: {e}")
+                    raise Interrupted(f"The server broke off the answer {breaks + 1} times ({request.stage}): {str(e).rstrip('.')}. "
                                       "This is usually a passing problem of the service. Finished requests are cached, "
                                       "so trying again later continues from here; another model may also help.") from e
-                if self.cancel.wait(wait):
+                self.log(f"{request.stage}: answer broken off ({e}); asking again in {self.retry_waits[breaks]:.0f} s")
+                if self.cancel.wait(self.retry_waits[breaks]):
                     raise Cancelled from e
+                breaks += 1
+                continue
+            self._answered()
+            return result
+
+    def _wait_for_service(self):
+        while (left := self._pause_until - time.monotonic()) > 0:
+            if self.cancel.wait(min(left, 0.5)):
+                raise Cancelled
+
+    @contextmanager
+    def _slot(self):
+        with self._room:
+            while self._allowed is not None and self._active >= self._allowed:
+                self._room.wait(0.5)
+                if self.cancel.is_set():
+                    raise Cancelled
+            self._active += 1
+            self._peak = max(self._peak, self._active)
+        try:
+            yield
+        finally:
+            with self._room:
+                self._active -= 1
+                self._room.notify_all()
+
+    def _answered(self):
+        with self._room:
+            if self._outage_since is not None:
+                self.log(f"The service answers again after {time.monotonic() - self._outage_since:.0f} s")
+            self._outage_since, self._outage_step, self._pause_reason = None, 0, ""
+            self._ok_in_a_row += 1
+            if self._allowed is not None and self._ok_in_a_row >= 10:
+                self._allowed, self._ok_in_a_row = self._allowed + 1, 0
+                if self._allowed > self._peak:
+                    self._allowed = None
+                self.log(f"Parallel requests raised to {self._allowed or self._peak}")
+                self._room.notify_all()
+
+    def _unavailable(self, e: Unavailable, stage: str):
+        with self._room:
+            now = time.monotonic()
+            self._ok_in_a_row = 0
+            if self._outage_since is None:
+                self._outage_since = now
+            elif now - self._outage_since > self.outage_limit:
+                self.log(f"{stage}: still unavailable after {self.outage_limit / 60:.0f} minutes, stopping: {e}")
+                raise Unreachable(f"{self.provider.config.name} was unavailable for {self.outage_limit / 60:.0f} minutes "
+                                  f"({stage}): {str(e).rstrip('.')}. Finished requests are cached: start the analysis "
+                                  "again when the service is back, and it continues from here.") from e
+            if e.rate_limited:
+                lower = max(1, (self._allowed or self._peak) // 2)
+                if lower != self._allowed:
+                    self._allowed = lower
+                    self.log(f"Parallel requests lowered to {lower}")
+            if now >= self._pause_until:  # the first failure since the last pause ended
+                wait = max(self.outage_waits[min(self._outage_step, len(self.outage_waits) - 1)], e.retry_after or 0)
+                self._outage_step += 1
+                self._pause_until, self._pause_reason = now + wait, str(e)
+                self.log(f"{stage}: {str(e).rstrip('. ')}. Waiting {wait:.0f} s before asking again.")
 
     def infer(self, request: InferenceRequest) -> dict:
         path = self.cache_dir / f"{self._key(request)}.json"
@@ -148,6 +234,7 @@ class InferenceSession:
                 raise BudgetExceeded(f"Stopped at the ${self.max_cost:.2f} spending limit (about ${spent:.2f} used). "
                                      "Finished requests are cached, so a new run continues from here.")
             if error:
+                self.log(f"{request.stage}: unusable answer ({error[:200]}); asking again")
                 request = InferenceRequest(**{**request.__dict__, "prompt":
                                               f"{original}\n\nYour previous answer was rejected: {error}"})
             try:

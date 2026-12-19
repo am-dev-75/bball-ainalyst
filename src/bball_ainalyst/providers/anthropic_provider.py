@@ -7,8 +7,8 @@ import re
 
 import anthropic
 
-from .base import (BadOutput, CutOff, Interrupted, InferenceProvider, InferenceRequest, InferenceResult,
-                   ModelInfo, ProviderError, Usage, parse_json)
+from .base import (BUSY, BadOutput, CutOff, Interrupted, InferenceProvider, InferenceRequest, InferenceResult,
+                   ModelInfo, ProviderError, Unavailable, Usage, parse_json, retry_after)
 
 # These models accept up to 4784 visual tokens per image; older ones shrink above 1568.
 _HIGH_RES = re.compile(r"(fable|mythos|opus|sonnet|haiku)-[5-9]|opus-4-[78]")
@@ -47,12 +47,15 @@ class AnthropicProvider(InferenceProvider):
         except anthropic.NotFoundError as e:
             raise ProviderError(f"Anthropic does not know the model '{self.config.model}'.") from e
         except anthropic.RateLimitError as e:
-            raise ProviderError("Anthropic rate limit reached. Wait a moment, or lower the parallel requests.") from e
-        except anthropic.APIStatusError as e:  # 500 and up, overloaded included, are worth retrying
+            raise Unavailable(f"Anthropic asks to slow down: {e.message}", retry_after(e), True) from e
+        except anthropic.APIStatusError as e:
+            if e.status_code in BUSY:
+                raise Unavailable(f"Anthropic is busy or unavailable (error {e.status_code}): {e.message}",
+                                  retry_after(e)) from e
             kind = Interrupted if e.status_code >= 500 else ProviderError
             raise kind(f"Anthropic error {e.status_code}: {e.message}") from e
-        except anthropic.APIConnectionError as e:
-            raise ProviderError(f"Could not reach {self.config.base_url or 'Anthropic'}.") from e
+        except anthropic.APIConnectionError as e:  # timeouts included
+            raise Unavailable(f"Could not reach {self.config.base_url or 'Anthropic'}.") from e
         except (anthropic.AnthropicError, TypeError) as e:  # raised when no credentials are found
             raise ProviderError(f"Anthropic client error: {e}") from e
 

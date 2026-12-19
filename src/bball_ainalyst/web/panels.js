@@ -82,7 +82,8 @@ function costLine({run, spent}) {
   return h('p', {class: 'muted small num', style: 'margin-bottom:12px'}, 'Analysis cost: ',
     h('b', {style: 'color:var(--ink)'}, known ? usd(run.cost_usd) : 'unknown for this model'), known ? ` ${source} · ` : ' · ',
     [`${run.calls} requests${run.cached_calls ? ` and ${run.cached_calls} free from cache` : ''}`,
-      `${(run.input_tokens + run.output_tokens).toLocaleString()} tokens`, `${run.provider}, ${run.model}`, took, all].filter(Boolean).join(' · '))
+      `${(run.input_tokens + run.output_tokens).toLocaleString()} tokens`, `${run.provider}, ${run.model}`, took, all].filter(Boolean).join(' · '),
+    run.log ? [' · ', h('a', {href: `/api/projects/${state.project.id}/logs/${run.log}`, target: '_blank'}, 'log')] : '')
 }
 
 const card = (label, value, extra) => h('div', {class: 'card'}, h('span', {}, label), h('b', {class: 'num'}, String(value)), extra && h('span', {}, extra))

@@ -15,7 +15,7 @@ from . import analysis, motion, shots, stages, video
 from .motion import CameraTrack, Flight
 from .checkpoints import NoCheckpoints
 from .providers import CutOff, Image, InferenceRequest, Interrupted, ProviderError
-from .providers.session import BudgetExceeded, Cancelled, InferenceSession
+from .providers.session import BudgetExceeded, Cancelled, InferenceSession, Unreachable
 
 EVENT_WINDOW = 8.0  # seconds
 EVENT_EDGE = 896
@@ -84,10 +84,11 @@ class Pipeline:
                             results[i] = f.result()
                             failed.pop(i, None)
                             in_a_row = 0
-                        except BudgetExceeded:
+                        except (BudgetExceeded, Unreachable):
                             raise
                         except ProviderError as e:
                             failed[i], in_a_row = e, in_a_row + 1
+                            self.session.log(f"{stage}: failed: {str(e)[:300]}")
                             if in_a_row >= self.MAX_FAILURES_IN_A_ROW:
                                 raise ProviderError(f"Stopped after {in_a_row} requests in a row failed ({stage}). "
                                                     f"The last error: {e}") from e
@@ -98,6 +99,7 @@ class Pipeline:
                     raise
         for i, e in sorted(failed.items()):
             self.gaps.append({**describe(jobs[i]), "error": str(e)[:300]})
+            self.session.log(f"Left out: {self.gaps[-1]}")
         return results
 
     def run(self) -> analysis.Raw:
@@ -206,7 +208,7 @@ class Pipeline:
                 stages.RIM_SCHEMA,
                 [Image(img, f"Close-up {i}: x {o[0]}-{o[0] + round(z[0] * o[2])}, y {o[1]}-{o[1] + round(z[1] * o[2])} of the frame "
                             f"(t={n / self.info.fps:.2f}s)") for i, (img, z, o) in enumerate(crops, 1)]))
-        except BudgetExceeded:
+        except (BudgetExceeded, Unreachable):
             raise
         except ProviderError as e:
             self.gaps.append({"stage": "rim", "from": round(n / self.info.fps, 1), "to": round(n / self.info.fps, 1),

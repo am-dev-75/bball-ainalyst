@@ -148,13 +148,19 @@ state.analyse = guard(openAnalyze)
 function showJob(box, job) {
   if (!job || (job.done && !job.error)) return box.replaceChildren(...(state.project.video_export ? [h('p', {class: 'row', style: 'margin-bottom:12px'},
     h('a', {href: `/api/projects/${state.project.id}/export.mp4`}, 'Download the video with graphics'), h('span', {class: 'muted small'}, 'A correction or a new analysis removes it, because it would show old results.'))] : []))
-  if (job.done) return box.replaceChildren(h('p', {class: 'note error', style: 'margin-bottom:12px'}, job.error))
+  const logLink = job.log && h('a', {href: `/api/projects/${state.project.id}/logs/${job.log}`, target: '_blank'}, 'What happened (log)')
+  if (job.done) return box.replaceChildren(h('p', {class: 'note error', style: 'margin-bottom:12px'}, job.error, logLink ? ' ' : '', logLink || ''))
   const u = job.usage
   box.replaceChildren(h('section', {class: 'panel stack', style: 'margin-bottom:12px'},
     h('div', {class: 'row'}, h('b', {class: 'grow'}, job.stage), u && h('span', {class: 'muted num'},
       `${u.calls} requests${u.cached_calls ? `, ${u.cached_calls} from cache` : ''}${u.cost_usd != null ? ` · about $${u.cost_usd.toFixed(2)}` : ''}`),
       job.kind !== 'import' && h('button', {onclick: guard(() => api('POST', `/projects/${state.project.id}/cancel`))}, 'Stop')),
     h('progress', {max: 1, value: job.fraction}),
+    u?.paused_s > 0 && h('p', {class: 'note small'}, h('b', {}, 'Waiting for the service. '),
+      `It has not been answering for ${u.unavailable_s < 90 ? `${u.unavailable_s} s` : `${Math.round(u.unavailable_s / 60)} min`}: ${u.pause_reason.replace(/\.?\s*$/, '.')} `,
+      `Asking again in ${u.paused_s} s. The analysis goes on by itself; nothing is lost.`),
+    u?.parallel && h('p', {class: 'muted small'}, `The service asked to slow down: ${u.parallel} request${u.parallel === 1 ? '' : 's'} at a time for now.`),
+    logLink && h('p', {class: 'small'}, logLink),
     u?.waiting > 0 && h('p', {class: 'muted small num'}, `${u.model} has been working on ${u.waiting === 1 ? 'a request' : `${u.waiting} requests`} for ${u.waiting_s} s${u.receiving_tokens ? ` · about ${u.receiving_tokens.toLocaleString()} tokens received` : ' · no answer yet'}`)))
 }
 
