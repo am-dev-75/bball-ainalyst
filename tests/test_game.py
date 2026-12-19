@@ -85,6 +85,15 @@ def test_fixed_camera(clips, tmp_path, kind, opts):
     assert result["calibration"]["problems"] == [] and result["calibration"]["rim_doubt"] is None
 
 
+
+def test_cut_off_replies_are_split(clips, tmp_path):
+    """A model that can describe at most 2 frames at a time still gets every frame done."""
+    raw, result, session, server = run(clips[False], tmp_path, "openai_compatible", cut_over=2)
+    assert server.cuts > 0 and all(raw.dets.get(k) is not None for k in raw.keyframes)
+    check(result)
+    tracks = [s for s in server.oracle.requests if s == "track"]
+    assert len(tracks) > len(raw.keyframes) / 6 + server.cuts - 1  # the halves were asked for, not the same request again
+
 def test_moving_camera(clips, tmp_path):
     raw, result, _, _ = run(clips[True], tmp_path, "openai", pan=True)
     assert not raw.cam.static

@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import openai
 
-from .base import (BadOutput, InferenceProvider, InferenceRequest, InferenceResult,
+from .base import (BadOutput, CutOff, InferenceProvider, InferenceRequest, InferenceResult,
                    ModelInfo, ProviderError, Usage, parse_json)
 
 
@@ -137,7 +137,7 @@ class OpenAIProvider(_OpenAIBase):
                 raise
             usage = Usage(r.usage.input_tokens, r.usage.output_tokens) if r.usage else Usage()
             if r.status == "incomplete":
-                raise BadOutput("The reply was cut off at the token limit. Use fewer frames per request.", usage)
+                raise CutOff(usage)
             return r.output_text, usage, r.model
 
 
@@ -227,5 +227,5 @@ class OpenAICompatibleProvider(_OpenAIBase):
         if not any_chunk:
             raise self._not_an_api()
         if finish == "length":
-            raise BadOutput("The reply was cut off at the token limit. Use fewer frames per request.", usage)
+            raise CutOff(usage)
         return "".join(text), usage, model

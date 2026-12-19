@@ -13,7 +13,7 @@ import numpy as np
 
 from . import analysis, motion, shots, stages, video
 from .motion import CameraTrack, Flight
-from .providers import Image, InferenceRequest
+from .providers import CutOff, Image, InferenceRequest
 from .providers.session import Cancelled, InferenceSession
 
 EVENT_WINDOW = 8.0  # seconds
@@ -215,9 +215,20 @@ class Pipeline:
             group = [k for k in group if k in frames]
             if not group:
                 return {}, {}
-            out = self.session.infer(InferenceRequest(
-                "track", stages.SYSTEM, stages.track_prompt(len(group), roster, note), stages.TRACK_SCHEMA,
-                [Image(video.jpeg(frames[k], size), f"Image {i} (t={k / fps:.2f}s)") for i, k in enumerate(group, 1)]))
+            try:
+                out = self.session.infer(InferenceRequest(
+                    "track", stages.SYSTEM, stages.track_prompt(len(group), roster, note), stages.TRACK_SCHEMA,
+                    [Image(video.jpeg(frames[k], size), f"Image {i} (t={k / fps:.2f}s)") for i, k in enumerate(group, 1)],
+                    retry_cut=len(group) == 1))
+            except CutOff:
+                # Too much to write for this many frames: ask for each half on its own.
+                half = len(group) // 2
+                dets, balls = {}, {}
+                for part in (group[:half], group[half:]):
+                    d, b = work(part)
+                    dets.update(d)
+                    balls.update(b)
+                return dets, balls
             dets, balls = {}, {}
             for f in out["frames"]:
                 if not 1 <= f["image"] <= len(group):

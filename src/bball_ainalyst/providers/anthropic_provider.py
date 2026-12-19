@@ -7,7 +7,7 @@ import re
 
 import anthropic
 
-from .base import (BadOutput, InferenceProvider, InferenceRequest, InferenceResult,
+from .base import (BadOutput, CutOff, InferenceProvider, InferenceRequest, InferenceResult,
                    ModelInfo, ProviderError, Usage, parse_json)
 
 # These models accept up to 4784 visual tokens per image; older ones shrink above 1568.
@@ -61,7 +61,7 @@ class AnthropicProvider(InferenceProvider):
         if msg.stop_reason == "refusal":
             raise ProviderError("The model declined this request.")
         if msg.stop_reason == "max_tokens":
-            raise BadOutput("The reply was cut off at the token limit. Use fewer frames per request.", usage)
+            raise CutOff(usage)
         text = "".join(b.text for b in msg.content if b.type == "text")
         try:
             return InferenceResult(parse_json(text), usage, msg.model)

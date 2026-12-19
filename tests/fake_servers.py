@@ -81,12 +81,17 @@ class Handler(BaseHTTPRequestHandler):
             images, labels, prompt = _unpack(body["messages"][1]["content"])
             schema = (body["response_format"]["json_schema"]["schema"] if body.get("response_format")
                       else json.loads(prompt[prompt.rindex("matches this schema:\n") + 21:]))
-            text = json.dumps(s.oracle.answer(stage_of(schema), prompt, images, labels))
+            stage = stage_of(schema)
+            text = json.dumps(s.oracle.answer(stage, prompt, images, labels))
             assert body["stream"]
+            # Too much to write for the token limit: half an answer, then "length".
+            cut = stage == "track" and s.cut_over and len(images) > s.cut_over
+            s.cuts += cut
+            text = text[:len(text) // 2] if cut else text
             text = f"Sure!\n```json\n{text}\n```" if s.no_schema else text
             base = {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": body["model"]}
             chunks = [{"delta": {"role": "assistant", "content": "", "reasoning": "hmm"}}] + [
-                {"delta": {"content": text[i:i + 400]}} for i in range(0, len(text), 400)] + [{"delta": {}, "finish_reason": "stop"}]
+                {"delta": {"content": text[i:i + 400]}} for i in range(0, len(text), 400)] + [{"delta": {}, "finish_reason": "length" if cut else "stop"}]
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")
             self.end_headers()
@@ -119,8 +124,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode())
 
 
-def serve(oracle, no_schema=False, no_effort=False):
+def serve(oracle, no_schema=False, no_effort=False, cut_over=0):
     s = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     s.oracle, s.no_schema, s.no_effort, s.bodies = oracle, no_schema, no_effort, []
+    s.cut_over, s.cuts = cut_over, 0
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return s, f"http://127.0.0.1:{s.server_port}"

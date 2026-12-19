@@ -11,7 +11,7 @@ from pathlib import Path
 
 import jsonschema
 
-from .base import BadOutput, InferenceProvider, InferenceRequest, ProviderError, Usage
+from .base import BadOutput, CutOff, InferenceProvider, InferenceRequest, ProviderError, Usage
 
 # USD per million tokens (input, output), from the providers' price pages, December 2026.
 # Override or extend in Settings; a model without a price shows tokens only.
@@ -137,6 +137,12 @@ class InferenceSession:
                                               f"{original}\n\nYour previous answer was rejected: {error}"})
             try:
                 result = self._call(request)
+            except CutOff as e:
+                self._bill(e.usage)
+                if not request.retry_cut:
+                    raise
+                error = str(e)
+                continue
             except BadOutput as e:
                 self._bill(e.usage)
                 error = str(e)
