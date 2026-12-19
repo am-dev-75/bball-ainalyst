@@ -48,14 +48,17 @@ not shown again in the browser.
 1. Drop in a video, or open it by path. Your original file is never changed.
 2. Beside the video, choose a range (start with 20 to 60 seconds) and press **Estimate cost**. This is free and sends nothing to
    the provider. Then press **Analyse this part**.
-3. Select players by clicking them in the video, on the map or in the list. Select several to compare them.
+3. Select players by clicking them in the video, on the map or in the list. Select several to compare them, or a
+   whole team with one click. Each player is shown by an id (P1, P2…) followed by the jersey number when it was read;
+   the letter beside him in the list is his grade. The **Teams** tab gives the same figures per team, for one team or
+   both side by side.
 4. Correct what is wrong: rename, merge or remove players, change a shooter or result. Statistics update at once, at no cost.
 5. If the court lines do not sit on the real ones, open **Court setup**, mark the rim and a few floor points, and apply.
 6. Export CSV or JSON, or press **Export video** for an MP4 with the tags, trails, court map and captions drawn in.
    A coaching report has its own links to print it, save it as PDF or download it. Corrections and new analyses delete
    reports, so write them last.
 
-Space plays and pauses; arrow keys step one frame, with Shift one second. **Loop** (or L) repeats the
+Space, or a click on the video away from the players, plays and pauses; arrow keys step one frame, with Shift one second. **Loop** (or L) repeats the
 analysed part, or the whole video before an analysis.
 
 ## Where files are kept

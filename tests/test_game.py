@@ -66,6 +66,13 @@ def check(result, position=0.2, distance=0.15):
     assert p2["turnovers"] == 1 and players["P1"]["stats"]["passes"] == 2
     assert players["P1"]["stats"]["assists"] == 1 and players["P1"]["stats"]["rebounds"] == 1
     assert players["P3"]["stats"]["fg"]["attempts"] == 1 and players["P4"]["stats"]["points"] == 0
+    teams = result["team_stats"]
+    for t, figures in teams.items():
+        mine = [p["stats"] for p in players.values() if p["team"] == t]
+        assert figures["points"] == sum(m["points"] for m in mine) and figures["players"] == len(mine)
+        assert figures["fg"]["attempts"] == sum(m["fg"]["attempts"] for m in mine)
+        assert figures["assists"] == sum(m["assists"] for m in mine)
+    assert sum(f["points"] for f in teams.values()) == sum(s["points"] for s in shots)
     return shots
 
 

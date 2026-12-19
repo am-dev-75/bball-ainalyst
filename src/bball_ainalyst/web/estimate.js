@@ -9,7 +9,7 @@ const field = v => h('input', {type: 'number', step: 'any', min: '0', value: Str
 /** Two time fields with "Use current position" buttons. */
 export function rangeFields(range, onchange) {
   const from = field(range[0]), to = field(range[1])
-  const here = input => h('button', {type: 'button', onclick: () => { input.value = state.view.video.currentTime.toFixed(1); onchange() }}, 'Use current position')
+  const here = input => h('button', {type: 'button', tip: 'Put here the time the video is paused at', onclick: () => { input.value = state.view.video.currentTime.toFixed(1); onchange() }}, 'Use current position')
   from.oninput = to.oninput = onchange
   return {value: () => [+from.value, +to.value],
     root: h('div', {class: 'two'}, h('label', {}, 'From (seconds)', from, here(from)), h('label', {}, 'To (seconds)', to, here(to)))}
@@ -41,9 +41,9 @@ export function estimator(project, analyse) {
     try {
       const found = await fetchEstimate(project.id, chosen)
       if (mine !== turn) return
-      out.replaceChildren(...estimateText(found), h('div', {}, h('button', {type: 'button', class: 'primary', onclick: () => analyse(chosen)}, 'Analyse this part…')))
+      out.replaceChildren(...estimateText(found), h('div', {}, h('button', {type: 'button', class: 'primary', tip: 'Review the settings and start the analysis of this part', onclick: () => analyse(chosen)}, 'Analyse this part…')))
     } catch (err) { if (mine === turn) out.replaceChildren(h('p', {class: 'note error'}, err.message)) }
   })
   return h('form', {class: 'stack', onsubmit: run}, h('h3', {}, 'Cost estimate'), range.root,
-    h('div', {class: 'row'}, h('button', {}, 'Estimate cost'), h('span', {class: 'muted small'}, 'Free: nothing is sent to the AI provider.')), out)
+    h('div', {class: 'row'}, h('button', {tip: 'Work out what analysing this part would cost. Nothing is sent to the AI.'}, 'Estimate cost'), h('span', {class: 'muted small'}, 'Free: nothing is sent to the AI provider.')), out)
 }

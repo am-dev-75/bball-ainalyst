@@ -66,3 +66,10 @@ svg .ln{fill:none;stroke:var(--mark);stroke-width:.07}svg text{font-family:inher
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 .player{min-width:0;align-self:start}.caption{min-height:44px;margin:8px 0 0;padding:6px 10px;border-radius:8px;background:var(--panel);display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
 .caption:empty{background:transparent}.caption .detail{flex-basis:100%;color:var(--ink2)}
+
+/* Speech bubbles explaining buttons */
+.bubble { position: fixed; z-index: 1000; max-width: 280px; padding: 6px 9px; border-radius: 6px; pointer-events: none;
+  background: #f4f6f8; color: #0b1016; font-size: 12.5px; line-height: 1.35; box-shadow: 0 4px 14px #0008; }
+.bubble::after { content: ''; position: absolute; left: 50%; margin-left: -5px; top: 100%; border: 5px solid transparent; border-top-color: #f4f6f8; }
+.bubble.below::after { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: #f4f6f8; }
+.screen canvas { cursor: pointer; }

@@ -16,7 +16,7 @@ async function route() {
   const id = location.hash.slice(1)
   try { id ? await openProject(id) : await home() } catch (e) { toast(e.message); if (id) location.hash = '' }
 }
-const settingsButton = () => h('button', {onclick: guard(openSettings)}, 'Settings')
+const settingsButton = () => h('button', {tip: 'AI provider, model, API key, spending limit and how the video is sampled', onclick: guard(openSettings)}, 'Settings')
 
 // ---------- home ----------
 async function home() {
@@ -26,20 +26,20 @@ async function home() {
   const path = h('input', {class: 'grow', placeholder: '/path/to/video.mp4', 'aria-label': 'Path of a video on this computer'})
   const drop = h('div', {class: 'drop'}, h('h2', {}, 'Drop a game or training video here'),
     h('p', {class: 'muted'}, 'It is converted and stored on this computer. Nothing is sent anywhere until you start an analysis.'),
-    h('button', {class: 'primary', onclick: () => file.click()}, 'Choose a video'), file)
+    h('button', {class: 'primary', tip: 'Pick a video file on this computer. A working copy is made; the original is not changed.', onclick: () => file.click()}, 'Choose a video'), file)
   drop.ondragover = e => { e.preventDefault(); drop.classList.add('over') }
   drop.ondragleave = () => drop.classList.remove('over')
   drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); e.dataTransfer.files[0] && upload(e.dataTransfer.files[0]) }
   $('main').replaceChildren(h('div', {class: 'home'}, drop,
     h('form', {class: 'row', onsubmit: guard(async e => { e.preventDefault(); location.hash = (await api('POST', '/projects/open', {path: path.value})).id })},
-      h('span', {class: 'muted'}, 'Or open a file by path'), path, h('button', {}, 'Open')),
+      h('span', {class: 'muted'}, 'Or open a file by path'), path, h('button', {tip: 'Open the video at the path written on the left'}, 'Open')),
     h('section', {class: 'panel'}, h('h2', {}, 'Videos'), list)))
   const projects = await api('GET', '/projects')
   if (!projects.length) list.append(h('p', {class: 'muted', style: 'margin-top:8px'}, 'No videos yet.'))
   for (const p of projects) list.append(h('div', {class: 'project'},
-    h('button', {class: 'open', onclick: () => location.hash = p.id}, h('b', {}, p.name), h('div', {class: 'muted small'},
+    h('button', {class: 'open', tip: 'Open this video and its analysis', onclick: () => location.hash = p.id}, h('b', {}, p.name), h('div', {class: 'muted small'},
       `${p.video ? clock(p.video.duration) : p.job?.error ? 'could not be read' : 'preparing'} · ${p.analysed ? 'analysed' : 'not analysed'} · ${new Date(p.created * 1000).toLocaleDateString()}`)),
-    h('button', {class: 'quiet', 'aria-label': `Delete ${p.name}`, onclick: guard(async () => {
+    h('button', {class: 'quiet', 'aria-label': `Delete ${p.name}`, tip: 'Remove this video and its analysis from the app. Your original file is kept.', onclick: guard(async () => {
       if (confirm(`Delete "${p.name}" and its analysis from the app? Your original video file is not touched.`)) { await api('DELETE', `/projects/${p.id}`); home() }
     })}, 'Delete')))
 }
@@ -118,7 +118,7 @@ async function openSettings() {
       h('label', {}, 'Frame size (long edge, px)', g.image_edge), h('label', {}, 'Spending limit per run (USD, 0 = none)', g.max_cost)),
       h('p', {class: 'muted small'}, 'More frames per second follow fast play better and cost proportionally more. The limit needs a known model price, and requests already under way can slightly exceed it.')),
     h('p', {class: 'muted small'}, 'Keys are stored in a file only your user account can read, and are sent only to the provider they belong to.'),
-    h('div', {class: 'row'}, h('button', {class: 'primary'}, 'Save'), h('button', {type: 'button', onclick: () => d.close()}, 'Close'))))
+    h('div', {class: 'row'}, h('button', {class: 'primary', tip: 'Save the changes'}, 'Save'), h('button', {type: 'button', tip: 'Close without saving', onclick: () => d.close()}, 'Close'))))
 }
 
 // ---------- project ----------
@@ -130,10 +130,10 @@ async function openProject(id, keep = false) {
   if (!keep) Object.assign(state, {selected: new Set(), tab: 'players'})
   const r = p.result, busy = !!p.job && !p.job.done
   if (r?.players.length && !keep) state.selected.add([...r.players].sort((a, b) => b.stats.fg.attempts - a.stats.fg.attempts || b.stats.time_visible - a.stats.time_visible)[0].id)
-  $('top').replaceChildren(h('button', {class: 'quiet', onclick: () => location.hash = ''}, '← Videos'), h('h1', {class: 'grow'}, p.name),
-    ...(r ? [h('a', {href: `/api/projects/${id}/export.csv`}, 'Export CSV'), h('a', {href: `/api/projects/${id}/export.json`}, 'Export JSON'),
-      h('button', {disabled: busy, onclick: openVideoExport}, 'Export video')] : []),
-    ...(p.video ? [h('button', {class: 'primary', disabled: busy, onclick: () => state.analyse()}, r ? 'Analyse again' : 'Analyse')] : []), settingsButton())
+  $('top').replaceChildren(h('button', {class: 'quiet', tip: 'Back to the list of videos', onclick: () => location.hash = ''}, '← Videos'), h('h1', {class: 'grow'}, p.name),
+    ...(r ? [h('a', {href: `/api/projects/${id}/export.csv`, tip: 'Download the statistics of every player as a spreadsheet file'}, 'Export CSV'), h('a', {href: `/api/projects/${id}/export.json`, tip: 'Download all results (players, shots, events) as a data file'}, 'Export JSON'),
+      h('button', {disabled: busy, tip: 'Make an MP4 of the analysed part with tags, trails and captions drawn in. Free.', onclick: openVideoExport}, 'Export video')] : []),
+    ...(p.video ? [h('button', {class: 'primary', disabled: busy, tip: r ? 'Run the analysis again, for example on another part. Answers already received are reused for free.' : 'Choose a part of the video and send it to the AI for analysis', onclick: () => state.analyse()}, r ? 'Analyse again' : 'Analyse')] : []), settingsButton())
   const jobBox = h('div')
   state.view?.stop()
   state.view = p.video ? buildView(p) : null
@@ -154,7 +154,7 @@ function showJob(box, job) {
   box.replaceChildren(h('section', {class: 'panel stack', style: 'margin-bottom:12px'},
     h('div', {class: 'row'}, h('b', {class: 'grow'}, job.stage), u && h('span', {class: 'muted num'},
       `${u.calls} requests${u.cached_calls ? `, ${u.cached_calls} from cache` : ''}${u.cost_usd != null ? ` · about $${u.cost_usd.toFixed(2)}` : ''}`),
-      job.kind !== 'import' && h('button', {onclick: guard(() => api('POST', `/projects/${state.project.id}/cancel`))}, 'Stop')),
+      job.kind !== 'import' && h('button', {tip: 'Stop the analysis. What is done is kept, and analysing again resumes from there.', onclick: guard(() => api('POST', `/projects/${state.project.id}/cancel`))}, 'Stop')),
     h('progress', {max: 1, value: job.fraction}),
     u?.paused_s > 0 && h('p', {class: 'note small'}, h('b', {}, 'Waiting for the service. '),
       `It has not been answering for ${u.unavailable_s < 90 ? `${u.unavailable_s} s` : `${Math.round(u.unavailable_s / 60)} min`}: ${u.pause_reason.replace(/\.?\s*$/, '.')} `,
@@ -200,11 +200,11 @@ function openVideoExport() {
     pick('captions', 'Score and shot captions'), pick('court', 'Court lines', false, unknown),
     unknown && h('p', {class: 'muted small'}, 'The court map and lines need a calibrated court. See Court setup.'),
     chosen.length > 0 && h('p', {class: 'muted small'}, `Highlighted: ${chosen.map(title).join(', ')}. Change this by selecting other players first.`),
-    h('div', {class: 'row'}, h('button', {class: 'primary'}, 'Create video'), h('button', {type: 'button', onclick: () => d.close()}, 'Cancel'))))
+    h('div', {class: 'row'}, h('button', {class: 'primary', tip: 'Make the video on this computer with the options ticked above'}, 'Create video'), h('button', {type: 'button', tip: 'Close without changing anything', onclick: () => d.close()}, 'Cancel'))))
 }
 
 async function openAnalyze(range = state.project.range) {
-  const p = state.project, info = h('div', {class: 'stack'}), go = h('button', {class: 'primary'}, 'Start analysis')
+  const p = state.project, info = h('div', {class: 'stack'}), go = h('button', {class: 'primary', tip: 'Send the frames of this part to the AI and start'}, 'Start analysis')
   let n = 0
   const refresh = async () => {
     const k = ++n
@@ -223,7 +223,7 @@ async function openAnalyze(range = state.project.range) {
     d.close()
     await openProject(p.id)
   })}, h('h2', {}, 'Analyse'), fields.root, info,
-    h('div', {class: 'row'}, go, h('button', {type: 'button', onclick: () => d.close()}, 'Cancel'))))
+    h('div', {class: 'row'}, go, h('button', {type: 'button', tip: 'Close without changing anything', onclick: () => d.close()}, 'Cancel'))))
   refresh()
 }
 

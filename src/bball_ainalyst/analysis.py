@@ -209,7 +209,7 @@ class Scene:
     def __init__(self, raw: Raw, edits: dict):
         self.raw, self.edits, self.cal = raw, edits, Calibration(edits, raw)
         tracks = tracking.link(raw.keyframes, raw.dets, raw.flow, raw.cam, raw.fps)
-        self.players = self._apply_player_edits(tracking.identify(tracks, raw.setup.get("players", [])))
+        self.players = self._apply_player_edits(tracking.identify(tracks, raw.setup.get("players", []), raw.dets, raw.cam, raw.fps))
         self.owner = {key: p["id"] for p in self.players for t in p["tracks"] for key in t.keys}
         self.boxes = {p["id"]: tracking.densify(p["tracks"], raw.dets, raw.flow, raw.cam, raw.fps)
                       for p in self.players}
@@ -357,6 +357,7 @@ def build(raw: Raw, edits: dict) -> dict:
         "fps": fps, "width": raw.width, "height": raw.height, "start": t(raw.start), "end": t(raw.end),
         "scene": raw.setup.get("scene", ""), "summary": raw.setup.get("summary", ""), "solo": solo,
         "teams": raw.setup.get("teams", []), "players": players, "shots": shot_list, "events": event_list,
+        "team_stats": {} if solo else stats.team_stats(players, shot_list, event_list),
         "ball": {"frames": bf, "xy": [[round(v) for v in ball[n]] for n in bf]},
         "holder": [[t(k), pid] for k, pid in sorted(scene.holder.items())],
         "calibration": scene.cal.describe(),

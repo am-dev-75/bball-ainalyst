@@ -6,13 +6,38 @@ export function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag)
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
+    if (k === 'tip') el.dataset.tip = v
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
     else if (k in el && typeof v !== 'string') el[k] = v
     else el.setAttribute(k, v)
   }
   el.append(...kids.flat(Infinity).filter(x => x != null && x !== false))
   return el
 }
+
+// Speech bubbles: any element made with a tip shows it on hover or keyboard focus.
+const bubble = document.createElement('div')
+bubble.className = 'bubble'
+bubble.setAttribute('role', 'tooltip')
+let tipFor = null
+function showTip(el) {
+  if (el === tipFor) return
+  tipFor = el
+  if (!el) return bubble.remove()
+  bubble.textContent = el.dataset.tip
+  document.body.append(bubble)
+  const r = el.getBoundingClientRect(), b = bubble.getBoundingClientRect()
+  const below = r.top < b.height + 12
+  bubble.classList.toggle('below', below)
+  bubble.style.left = `${Math.max(6, Math.min(innerWidth - b.width - 6, r.left + r.width / 2 - b.width / 2))}px`
+  bubble.style.top = `${below ? r.bottom + 8 : r.top - b.height - 8}px`
+}
+const tipped = e => e.target.closest?.('[data-tip]') || null
+addEventListener('pointerover', e => showTip(tipped(e)))
+addEventListener('focusin', e => showTip(tipped(e)))
+addEventListener('focusout', () => showTip(null))
+addEventListener('pointerdown', () => showTip(null))
+addEventListener('scroll', () => showTip(null), true)
 
 export function s(tag, attrs = {}, ...kids) {
   const el = document.createElementNS('http://www.w3.org/2000/svg', tag)

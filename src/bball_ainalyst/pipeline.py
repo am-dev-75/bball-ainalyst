@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import analysis, motion, shots, stages, video
+from . import analysis, motion, shots, stages, tracking, video
 from .motion import CameraTrack, Flight
 from .checkpoints import NoCheckpoints
 from .providers import CutOff, Image, InferenceRequest, Interrupted, ProviderError
@@ -116,6 +116,8 @@ class Pipeline:
             keys = []
         dets, balls = self._detect(keys, setup)
         keys = [k for k in keys if k in dets]  # frames the model could not do are left out, not shown as empty
+        for fix in tracking.repair_runs(keys, dets, cam, fps, info.height):
+            self.session.log(f"Boxes of {fix['from']}-{fix['to']} s were out of place; moved back with {fix['map']}")
         flow = motion.propagate_boxes(self.proxy, keys, {k: [d["box"] for d in v] for k, v in dets.items()},
                                       self.check, say("Joining player tracks"), self.store)
         raw = analysis.Raw(info.width, info.height, fps, self.start, self.end, cam, setup, keys, dets, balls,

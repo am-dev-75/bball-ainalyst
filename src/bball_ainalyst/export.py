@@ -20,7 +20,8 @@ AA = cv2.LINE_AA
 
 
 def label(p: dict) -> str:
-    return p["name"] or (f"#{p['number']}" if p["number"] else p["id"])
+    """As on the page: the id (or the name given), then the jersey number if known."""
+    return (p["name"] or p["id"]) + (f" #{p['number']}" if p["number"] else "")
 
 
 class Painter:

@@ -3,7 +3,7 @@
 // The video with its overlay, the live court map, playback controls and timeline.
 import {api, clock, h, s, toast, words} from './lib.js'
 import {courtSvg, halfInUse} from './court.js'
-import {$, state, teamColor, teamHex, title, nameOf} from './state.js'
+import {$, state, teamColor, teamHex, teamName, title, nameOf} from './state.js'
 import {estimator} from './estimate.js'
 import {drawSetup, renderBelow, setupPointer} from './panels.js'
 
@@ -14,11 +14,11 @@ export function buildView(p) {
   const index = new Map((r?.players || []).map(q => [q.id, new Map(q.frames.map((f, i) => [f, i]))]))
   const ballAt = new Map((r?.ball.frames || []).map((f, i) => [f, r.ball.xy[i]]))
   const layer = s('g'), head = h('div', {class: 'head'}), time = h('span', {class: 'num'})
-  const play = h('button', {onclick: () => video.paused ? video.play() : video.pause()}, 'Play')
+  const play = h('button', {tip: 'Play or pause (Space, or click the video)', onclick: () => video.paused ? video.play() : video.pause()}, 'Play')
   const pct = t => `${100 * t / p.video.duration}%`
   const seek = t => { video.currentTime = Math.max(0, Math.min(p.video.duration - .01, t)) + .0005 }
 
-  const marker = (cls, t, text, to, glyph = '') => h('button', {class: cls, style: `left:${pct(t)}`, title: text, 'aria-label': text, onclick: () => seek(to)}, glyph)
+  const marker = (cls, t, text, to, glyph = '') => h('button', {class: cls, style: `left:${pct(t)}`, tip: text, 'aria-label': text, onclick: () => seek(to)}, glyph)
   const line = h('div', {class: 'timeline'},
     h('div', {class: 'bar'}, r && h('div', {class: 'range', style: `left:${pct(r.start)};width:${pct(r.end - r.start)}`})),
     (r?.events || []).filter(e => e.type !== 'pass').map(e => marker(`event ${e.type}`, e.time, `${clock(e.time)} ${e.title}`, e.time - .5)),
@@ -46,16 +46,15 @@ export function buildView(p) {
   line.onpointerdown = e => { if (e.target.tagName !== 'BUTTON') { line.setPointerCapture(e.pointerId); scrub(e); line.onpointermove = scrub } }
   line.onpointerup = line.onpointercancel = () => line.onpointermove = null
 
-  const toggle = (key, text) => h('button', {'aria-pressed': String(state.show[key]), onclick: e => {
+  const toggle = (key, text, tip) => h('button', {'aria-pressed': String(state.show[key]), tip, onclick: e => {
     state.show[key] = !state.show[key]
     e.target.setAttribute('aria-pressed', state.show[key])
     draw()
   }}, text)
-  const speed = h('select', {'aria-label': 'Playback speed', onchange: () => video.playbackRate = +speed.value}, [.25, .5, 1, 1.5, 2].map(x => h('option', {value: String(x), selected: x === 1}, `${x}×`)))
+  const speed = h('select', {'aria-label': 'Playback speed', tip: 'Playback speed', onchange: () => video.playbackRate = +speed.value}, [.25, .5, 1, 1.5, 2].map(x => h('option', {value: String(x), selected: x === 1}, `${x}×`)))
 
   // Loops the analysed part, or the whole video before an analysis.
-  const loop = toggle('loop', 'Loop')
-  loop.title = r ? 'Repeat the analysed part (L)' : 'Repeat the video (L)'
+  const loop = toggle('loop', 'Loop', r ? 'Repeat the analysed part (L)' : 'Repeat the video (L)')
   const loopStart = r ? r.start : 0, loopEnd = r ? Math.min(r.end, p.video.duration) : p.video.duration
   const again = () => { if (state.show.loop && !video.paused && !video.seeking && video.currentTime >= loopEnd - 1 / fps) seek(loopStart) }
 
@@ -66,18 +65,17 @@ export function buildView(p) {
     ...(busy ? [] : [p.updated_video && h('p', {class: 'note'}, 'This video was updated: the browser showed it wider, or a few frames off, from what the analysis read, so court points could not fit. Its old results and court points were removed. Analyse it again, then set up the court if needed.'),
       h('p', {class: 'muted'}, 'Choose a part of the video to see what it would cost. A clip of 20 to 60 seconds is a good start.'), estimator(p, state.analyse)]))
   else {
-    const teamName = id => { const t = r.teams.find(t => t.id === id); const n = t?.name || (t?.jersey && `${t.jersey} jerseys`.toLowerCase()); return `Team ${id}${n ? ` (${n})` : ''}` }
     mapBox.append(h('div', {class: 'row'}, h('h2', {class: 'grow'}, 'Court map'), h('span', {class: 'muted small'}, 'Estimated positions')),
       r.calibration.ok ? courtSvg(r.court, {half: halfInUse(r), extra: layer})
         : h('div', {class: 'stack grow'}, h('p', {class: 'note'}, 'The court position is unknown, so distances, speeds, zones and shot angles are not available yet.'),
-          h('button', {onclick: () => { state.tab = 'court'; renderBelow(); draw() }}, 'Set up the court')),
-      h('div', {class: 'legend'}, ...(r.solo ? [] : ['A', 'B']).filter(t => r.players.some(q => q.team === t)).map(t => h('span', {}, h('i', {class: 'dot', style: `background:var(--${t.toLowerCase()})`}), teamName(t))),
+          h('button', {tip: 'Mark the rims and court points so positions and distances can be measured', onclick: () => { state.tab = 'court'; renderBelow(); draw() }}, 'Set up the court')),
+      h('div', {class: 'legend'}, ...(r.solo ? [] : ['A', 'B']).filter(t => r.players.some(q => q.team === t)).map(t => h('span', {}, h('i', {class: 'dot', style: `background:var(--${t.toLowerCase()})`}), teamName(r, t))),
         h('span', {}, 'White ring in the video: ball')))
   }
   const root = h('div', {}, h('div', {class: 'stage'}, h('div', {class: 'player'}, screen, r && caption), mapBox),
-    h('div', {class: 'controls'}, play, h('button', {'aria-label': 'Back one frame', onclick: () => seek(video.currentTime - 1 / fps)}, '‹'),
-      h('button', {'aria-label': 'Forward one frame', onclick: () => seek(video.currentTime + 1 / fps)}, '›'), speed, loop, time, h('span', {class: 'grow'}),
-      r && [toggle('boxes', 'Player tags'), toggle('trails', 'Trails'), r.calibration.ok && toggle('court', 'Court lines')]), line, h('div', {id: 'below'}))
+    h('div', {class: 'controls'}, play, h('button', {'aria-label': 'Back one frame', tip: 'Back one frame (←; Shift+← one second)', onclick: () => seek(video.currentTime - 1 / fps)}, '‹'),
+      h('button', {'aria-label': 'Forward one frame', tip: 'Forward one frame (→; Shift+→ one second)', onclick: () => seek(video.currentTime + 1 / fps)}, '›'), speed, loop, time, h('span', {class: 'grow'}),
+      r && [toggle('boxes', 'Player tags', 'Show each player\'s id and number on the video. Click a player to select him.'), toggle('trails', 'Trails', 'Show the ball\'s path in the video and, on the court map, the path of the selected players'), r.calibration.ok && toggle('court', 'Court lines', 'Draw the court lines over the video, to check the court setup')]), line, h('div', {id: 'below'}))
 
   let frame = 0, running = true, overlay = null, loading = false, toVideo = null
 
@@ -164,12 +162,17 @@ export function buildView(p) {
   video.onerror = () => running && toast('The video could not be played.')
   const size = new ResizeObserver(() => draw())
   size.observe(screen)
+  // A click on a player selects him (or marks a point during court setup); anywhere else plays or pauses.
   canvas.onpointerdown = e => {
-    if (!r || !toVideo) return
-    const [x, y] = toVideo(e)
-    if (state.setup) return setupPointer(e, x, y)
-    const hit = r.players.find(q => { const b = q.boxes[index.get(q.id).get(frame)]; return b && x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] })
-    if (hit) state.pick(hit.id)
+    if (r && toVideo) {
+      const [x, y] = toVideo(e)
+      if (state.setup) return setupPointer(e, x, y)
+      if (state.show.boxes) {
+        const hit = r.players.find(q => { const b = q.boxes[index.get(q.id).get(frame)]; return b && x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] })
+        if (hit) return state.pick(hit.id)
+      }
+    }
+    video.paused ? video.play() : video.pause()
   }
   return {root, loop, video, screen, canvas, draw, seek, frame: () => frame, toVideo: e => toVideo(e),
     stop() { running = false; size.disconnect(); video.pause(); video.removeAttribute('src'); video.load() }}

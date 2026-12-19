@@ -3,7 +3,7 @@
 // Everything below the video: players, shots, events and court setup.
 import {api, clock, dialog, guard, h, s, toast, val, words} from './lib.js'
 import {courtSvg, shotChart} from './court.js'
-import {$, state, teamColor, title, nameOf} from './state.js'
+import {$, state, teamColor, teamName, title, nameOf} from './state.js'
 
 state.pick = id => {
   state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id)
@@ -22,10 +22,12 @@ export function renderBelow() {
   const box = $('below'), r = state.project?.result
   if (!box || !r) return
   if (state.tab !== 'court') { state.setup = null; state.view.screen.classList.remove('placing') }
-  const tabs = {players: 'Players', shots: `Shots (${r.shots.length})`, events: `Events (${r.events.length})`, court: 'Court setup'}
-  const body = {players: playersTab, shots: shotsTab, events: eventsTab, court: courtTab}[state.tab]()
+  const TAB_TIPS = {players: 'Statistics, grade and coaching report of each player', teams: 'Statistics of one team, or both side by side', shots: 'Every shot found, to check and correct', events: 'Passes, mistakes and good plays the AI noticed', court: 'Mark the rims and court points so positions and distances can be measured'}
+  const tabs = {players: 'Players', ...(!r.solo && Object.keys(r.team_stats || {}).length && {teams: 'Teams'}), shots: `Shots (${r.shots.length})`, events: `Events (${r.events.length})`, court: 'Court setup'}
+  if (!tabs[state.tab]) state.tab = 'players'
+  const body = {players: playersTab, teams: teamsTab, shots: shotsTab, events: eventsTab, court: courtTab}[state.tab]()
   box.replaceChildren(h('p', {class: 'muted', style: 'margin-bottom:10px'}, r.summary), ...checks(r), cards(r), costLine(state.project),
-    h('div', {class: 'tabs', role: 'tablist'}, Object.entries(tabs).map(([k, t]) => h('button', {role: 'tab', 'aria-selected': String(state.tab === k),
+    h('div', {class: 'tabs', role: 'tablist'}, Object.entries(tabs).map(([k, t]) => h('button', {role: 'tab', 'aria-selected': String(state.tab === k), tip: TAB_TIPS[k],
       onclick: () => { state.tab = k; renderBelow(); state.view.draw() }}, t))), body)
 }
 
@@ -35,12 +37,12 @@ function checks(r) {
   const toCourt = () => { state.tab = 'court'; renderBelow(); state.view.draw() }
   if (d) out.push(h('div', {class: 'note stack', style: 'margin-bottom:12px'},
     h('p', {}, h('b', {}, 'The shots may be wrong. '), `The ball's path points at a rim in another place: ${d.decided} shot${d.decided === 1 ? '' : 's'} can be judged there, against ${d.current ?? 'none'} at the rim in use.`),
-    h('div', {class: 'row'}, h('button', {class: 'primary', onclick: guard(() => useSuggestedRim(d))}, 'Use the suggested rim'),
-      h('button', {onclick: toCourt}, 'Mark it myself'))))
+    h('div', {class: 'row'}, h('button', {class: 'primary', tip: 'Move the rim to where the ball\'s flights point', onclick: guard(() => useSuggestedRim(d))}, 'Use the suggested rim'),
+      h('button', {tip: 'Open Court setup and click the rim in the video', onclick: toCourt}, 'Mark it myself'))))
   if (c.problems.length) out.push(h('div', {class: 'note', style: 'margin-bottom:12px'},
     h('b', {}, c.ok ? 'This court setup looks wrong: ' : 'No court map: '), `${c.problems.join('; ')}. `,
     c.ok ? 'Positions, distances and speeds are shown but unreliable. ' : 'Positions, distances and speeds need a court you can trust. ',
-    h('button', {class: 'quiet', onclick: toCourt}, 'Open Court setup')))
+    h('button', {class: 'quiet', tip: 'Mark the rims and court points yourself', onclick: toCourt}, 'Open Court setup')))
   if (r.gaps?.length) out.push(gapsNote(r.gaps))
   if (c.rim_corrected) out.push(h('p', {class: 'muted small', style: 'margin-bottom:10px'}, 'The rim was moved to where a close-up and the ball\'s path agree.'))
   return out
@@ -56,7 +58,7 @@ function gapsNote(gaps) {
       `The model kept failing on ${gaps.length === 1 ? 'it' : 'them'}, so the analysis went on without: `,
       shown.join('; '), gaps.length > shown.length ? `; and ${gaps.length - shown.length} more.` : '.'),
     h('p', {class: 'muted small'}, `Last error: ${gaps[gaps.length - 1].error}`),
-    h('div', {class: 'row'}, h('button', {class: 'primary', onclick: guard(retryGaps)}, 'Try the missing parts again'),
+    h('div', {class: 'row'}, h('button', {class: 'primary', tip: 'Ask the AI again only for the parts that failed', onclick: guard(retryGaps)}, 'Try the missing parts again'),
       h('span', {class: 'muted small'}, 'Finished parts are kept, so only the missing ones are paid for.')))
 }
 
@@ -107,7 +109,15 @@ const plusMinus = (v, sd, unit) => v == null ? '–' : `${v}${unit}${sd != null 
 function playersTab() {
   const r = state.project.result, chosen = r.players.filter(p => state.selected.has(p.id))
   if (!r.players.length) return h('p', {class: 'note'}, 'No players were found in this part of the video.')
-  return h('div', {}, h('div', {class: 'chips'}, r.players.map(p => h('button', {class: 'chip', 'aria-pressed': String(state.selected.has(p.id)), onclick: () => state.pick(p.id)},
+  // One click selects every player of a team (or clears them when all are selected already).
+  const teams = r.solo ? [] : ['A', 'B'].filter(t => r.players.some(p => p.team === t))
+  const whole = t => { const ps = r.players.filter(p => p.team === t), all = ps.every(p => state.selected.has(p.id))
+    ps.forEach(p => all ? state.selected.delete(p.id) : state.selected.add(p.id)); renderBelow(); state.view.draw() }
+  const allOf = t => r.players.filter(p => p.team === t).every(p => state.selected.has(p.id))
+  return h('div', {}, teams.length > 0 && h('div', {class: 'row', style: 'margin-bottom:8px'}, h('span', {class: 'muted small'}, 'Select a whole team:'),
+      teams.map(t => h('button', {'aria-pressed': String(allOf(t)), tip: allOf(t) ? `Deselect every player of ${teamName(r, t)}` : `Select every player of ${teamName(r, t)}, to compare them`, onclick: () => whole(t)},
+        h('i', {class: 'dot', style: `background:var(--${t.toLowerCase()});margin:0 6px 0 0`}), teamName(r, t)))),
+    h('div', {class: 'chips'}, r.players.map(p => h('button', {class: 'chip', 'aria-pressed': String(state.selected.has(p.id)), tip: `${p.team ? `Team ${p.team}. ` : ''}Grade ${p.grade.letter}: overall mark from A (best) to F for this clip. Click to show or hide this player's details; select several to compare them.`, onclick: () => state.pick(p.id)},
     h('i', {class: 'dot', style: `background:${teamColor(p)};margin:0`}), h('span', {}, title(p)), h('span', {class: 'grade'}, p.grade.letter)))),
     !chosen.length && h('p', {class: 'muted'}, 'Select one player for details, or several to compare them.'),
     chosen.length > 1 && compare(chosen), chosen.map(detail))
@@ -135,8 +145,8 @@ function detail(p) {
   if (pending) follow(state.project.id, p.id)
   const busy = pending || writing[`${state.project.id}/${p.id}`]
   return h('article', {style: 'margin-bottom:22px'}, h('div', {class: 'row', style: 'margin:8px 0 10px'}, h('i', {class: 'dot', style: `background:${teamColor(p)}`}), h('h2', {}, title(p)),
-    h('span', {class: 'muted grow'}, [p.number && p.name && `#${p.number}`, p.description].filter(Boolean).join(' · ')),
-    h('button', {onclick: () => editPlayer(p)}, 'Edit player'), h('button', {id: `report-${p.id}`, disabled: !!busy, onclick: guard(() => writeReport(p))}, busy ? 'Writing…' : 'Write coaching report')),
+    h('span', {class: 'muted grow'}, [p.name && p.id, p.description].filter(Boolean).join(' · ')),
+    h('button', {tip: 'Give a name or number, change the team, combine with another player or remove', onclick: () => editPlayer(p)}, 'Edit player'), h('button', {id: `report-${p.id}`, disabled: !!busy, tip: 'Ask the AI for a written report with strengths, weaknesses and drills (a small cost)', onclick: guard(() => writeReport(p))}, busy ? 'Writing…' : 'Write coaching report')),
     h('div', {class: 'cols'},
       block(`Grade: ${g.letter}${g.score != null ? ` (${g.score})` : ''}`, g.provisional && h('p', {class: 'muted small'}, 'Provisional: based on little evidence.'),
         g.parts.map(q => h('div', {class: 'part'}, h('div', {class: 'row'}, h('b', {class: 'grow'}, q.name), h('span', {class: 'num'}, `${q.letter} (${q.score})`)), meter(q.score), h('p', {class: 'muted small'}, q.why))),
@@ -210,15 +220,37 @@ function editPlayer(p) {
     await sendEdit({players: {[p.id]: change}})
   })}, h('h2', {}, `Edit ${title(p)}`), h('div', {class: 'two'}, h('label', {}, 'Name', name), h('label', {}, 'Number', number), h('label', {}, 'Team', team)),
     h('label', {}, 'Same person as another player? Combine with', merge), h('label', {class: 'inline'}, hide, 'Not a player: remove from the analysis'),
-    h('div', {class: 'row'}, h('button', {class: 'primary'}, 'Save'), h('button', {type: 'button', onclick: () => d.close()}, 'Cancel'),
-      edited.length > 0 && h('button', {type: 'button', class: 'quiet', onclick: guard(async () => {
+    h('div', {class: 'row'}, h('button', {class: 'primary', tip: 'Save the changes'}, 'Save'), h('button', {type: 'button', tip: 'Close without changing anything', onclick: () => d.close()}, 'Cancel'),
+      edited.length > 0 && h('button', {type: 'button', class: 'quiet', tip: 'Remove every name, number, merge and removal you made', onclick: guard(async () => {
         d.close()
         await sendEdit({players: Object.fromEntries(edited.map(i => [i, null]))})
       })}, 'Undo all player edits'))))
 }
 
+// ---------- teams ----------
+const TEAM_ROWS = [['Players', t => t.players], ['Points', t => t.points], ['Field goals', t => made(t.fg)], ['Two-pointers', t => made(t.two)], ['Three-pointers', t => made(t.three)],
+  ['Free throws', t => made(t.ft)], ['Effective FG%', t => val(t.efg, '%')], ['Points per shot', t => val(t.points_per_shot)], ['Open shots', t => made(t.open)], ['Contested shots', t => made(t.contested)],
+  ['Passes completed', t => t.passes], ['Assists', t => t.assists], ['Offensive rebounds', t => t.rebounds_offensive], ['Defensive rebounds', t => t.rebounds_defensive],
+  ['Steals', t => t.steals], ['Blocks', t => t.blocks], ['Turnovers', t => t.turnovers], ['Fouls', t => t.fouls], ['Screens', t => t.screens],
+  ['Mistakes', t => t.mistakes], ['Good plays', t => t.good_plays], ['Time with ball', t => val(t.possession_s, ' s')], ['Distance run', t => val(t.distance_m, ' m')], ['Top scorer', t => t.top_scorer ? nameOf(t.top_scorer) : '–']]
+
+function teamsTab() {
+  const r = state.project.result, ids = Object.keys(r.team_stats), shown = ids.filter(t => state.teams.has(t))
+  const pick = t => { state.teams.has(t) ? state.teams.delete(t) : state.teams.add(t); renderBelow() }
+  const head = t => h('span', {class: 'row', style: 'gap:6px'}, h('i', {class: 'dot', style: `background:var(--${t.toLowerCase()});margin:0`}), teamName(r, t))
+  const unknown = r.shots.filter(q => !q.player && q.result !== 'unclear').length
+  return h('div', {}, h('div', {class: 'chips'}, ids.map(t => h('button', {class: 'chip', 'aria-pressed': String(state.teams.has(t)),
+      tip: 'Click to show or hide this team. With both shown, they are compared side by side.', onclick: () => pick(t)}, head(t)))),
+    !shown.length && h('p', {class: 'muted'}, 'Select a team for its statistics, or both to compare them.'),
+    shown.length > 0 && h('section', {class: 'panel', style: 'margin-bottom:12px'}, h('h2', {}, shown.length > 1 ? 'Comparison' : teamName(r, shown[0])),
+      h('div', {class: 'scroll'}, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, ''), shown.map(t => h('th', {class: 'n'}, head(t))))),
+        h('tbody', {}, TEAM_ROWS.map(([name, f]) => h('tr', {}, h('td', {}, name), shown.map(t => h('td', {class: 'n'}, String(f(r.team_stats[t])))))))))),
+    shown.length === 1 && Object.keys(r.team_stats[shown[0]].by_zone).length > 0 && h('section', {class: 'panel', style: 'margin-bottom:12px'}, h('h2', {}, 'By zone'), splitTable('Zone', r.team_stats[shown[0]].by_zone)),
+    h('p', {class: 'muted small'}, `Team figures add up the players of each team${unknown ? `; ${unknown} shot${unknown === 1 ? '' : 's'} with no known shooter count for neither` : ''}. Correct a player's team with Edit player.`))
+}
+
 // ---------- events and shots ----------
-const eventRow = e => h('div', {class: 'event-row'}, h('button', {class: 'num', onclick: () => state.view.seek(e.time - .5)}, clock(e.time)),
+const eventRow = e => h('div', {class: 'event-row'}, h('button', {class: 'num', tip: 'Go to this moment in the video', onclick: () => state.view.seek(e.time - .5)}, clock(e.time)),
   h('div', {}, h('div', {class: 'row'}, h('span', {class: `tag ${e.type === 'mistake' ? 'warn' : ''}`}, words(e.type)), h('b', {}, e.title),
     h('span', {class: 'muted'}, nameOf(e.player) + (e.other_player ? ` → ${nameOf(e.other_player)}` : '')), e.source === 'measured' && h('span', {class: 'muted small'}, 'measured')), h('p', {class: 'muted'}, e.detail)))
 
@@ -233,13 +265,13 @@ function shotsTab() {
   const edit = (q, change) => guard(sendEdit)({shots: {[q.key]: change}})
   return h('section', {class: 'panel scroll'}, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Player', 'Result', 'Type', 'Zone'].map(x => h('th', {}, x)),
     ['Distance', 'Release', 'Entry'].map(x => h('th', {class: 'n'}, x)), h('th', {}, 'What was seen'), h('th', {}, ''))),
-    h('tbody', {}, r.shots.map(q => h('tr', {}, h('td', {}, h('button', {class: 'num', onclick: () => state.view.seek(q.time - 1)}, clock(q.time))),
+    h('tbody', {}, r.shots.map(q => h('tr', {}, h('td', {}, h('button', {class: 'num', tip: 'Go to this shot in the video', onclick: () => state.view.seek(q.time - 1)}, clock(q.time))),
       h('td', {}, h('select', {'aria-label': 'Shooter', onchange: e => edit(q, {player: e.target.value})}, h('option', {value: '', selected: !q.player}, 'Unknown'), r.players.map(p => h('option', {value: p.id, selected: p.id === q.player}, title(p))))),
       h('td', {}, h('select', {'aria-label': 'Result', onchange: e => edit(q, {result: e.target.value})}, ['made', 'missed', 'unclear'].map(x => h('option', {value: x, selected: x === q.result}, x))),
-        q.disputed && h('div', {class: 'tag warn', title: 'The model and the measured ball path disagree'}, 'check'),
-        q.unchecked && h('div', {class: 'tag warn', title: 'The model could not be asked about this shot; the result comes from the ball path alone'}, 'not checked')),
+        q.disputed && h('div', {class: 'tag warn', tabindex: 0, tip: 'The model and the measured ball path disagree'}, 'check'),
+        q.unchecked && h('div', {class: 'tag warn', tabindex: 0, tip: 'The model could not be asked about this shot; the result comes from the ball path alone'}, 'not checked')),
       h('td', {}, words(q.type)), h('td', {}, val(q.zone)), h('td', {class: 'n'}, val(q.distance, ' m')), h('td', {class: 'n'}, val(q.arc?.release_angle, '°')), h('td', {class: 'n'}, val(q.arc?.entry_angle, '°')),
-      h('td', {class: 'muted'}, [q.evidence, q.form_note].filter(Boolean).join(' ')), h('td', {}, h('button', {class: 'quiet', onclick: () => edit(q, {deleted: true})}, 'Not a shot')))))))
+      h('td', {class: 'muted'}, [q.evidence, q.form_note].filter(Boolean).join(' ')), h('td', {}, h('button', {class: 'quiet', tip: 'Remove this from the shots and the statistics', onclick: () => edit(q, {deleted: true})}, 'Not a shot')))))))
 }
 
 // ---------- court setup ----------
@@ -249,7 +281,7 @@ function courtTab() {
   const u = state.setup, spec = state.courts[u.court], W = spec.width, redraw = () => { renderBelow(); state.view.draw() }
   state.view.screen.classList.toggle('placing', !!u.active)
   const choose = n => { u.active = n; u.centre = null; redraw() }
-  const rimButton = side => h('button', {'aria-pressed': String(u.active === `rim:${side}`), onclick: () => choose(`rim:${side}`)}, `${side === 'left' ? 'Left' : 'Right'} rim${u.rims.some(q => q.side === side) ? ' ✓' : ''}`)
+  const rimButton = side => h('button', {'aria-pressed': String(u.active === `rim:${side}`), tip: `Mark the ${side} rim: click its centre in the video, then the edge of the ring`, onclick: () => choose(`rim:${side}`)}, `${side === 'left' ? 'Left' : 'Right'} rim${u.rims.some(q => q.side === side) ? ' ✓' : ''}`)
   const svg = courtSvg({...spec, rims: {}}, {label: 'Court landmarks', extra: Object.entries(spec.landmarks).map(([n, [x, y]]) =>
     s('g', {class: 'lm', role: 'button', tabindex: 0, 'aria-label': words(n), onclick: () => choose(n), onkeydown: e => e.key === 'Enter' && choose(n)}, s('title', {}, words(n)),
       s('circle', {cx: x, cy: W - y, r: .7, fill: 'transparent'}),
@@ -264,9 +296,9 @@ function courtTab() {
     h('div', {class: 'row'}, h('button', {class: 'primary', disabled: !u.dirty, onclick: guard(async () => {
       await sendEdit({calibration: {court: u.court, points: u.points, rims: u.rims}})
       toast('Court updated. If you moved a rim, analyse again so new shots can be judged: unchanged requests are free.')
-    })}, 'Apply'), h('button', {onclick: () => { state.setup = null; redraw() }}, 'Undo changes'),
-      h('button', {onclick: guard(() => sendEdit({calibration: null}))}, 'Use automatic'),
-      h('button', {class: 'quiet', onclick: () => { u.points = []; u.dirty = true; redraw() }}, 'Clear points'))),
+    }), tip: 'Use these points to place the court'}, 'Apply'), h('button', {tip: 'Go back to the points as they were', onclick: () => { state.setup = null; redraw() }}, 'Undo changes'),
+      h('button', {tip: 'Forget your points and use those the AI found', onclick: guard(() => sendEdit({calibration: null}))}, 'Use automatic'),
+      h('button', {class: 'quiet', tip: 'Remove all court points, to start again', onclick: () => { u.points = []; u.dirty = true; redraw() }}, 'Clear points'))),
     h('section', {class: 'panel'}, svg, h('div', {class: 'legend'}, h('span', {}, h('i', {class: 'dot', style: 'background:#19d3ae'}), 'placed'), h('span', {}, 'Click a placed dot to set it again'))))
 }
 

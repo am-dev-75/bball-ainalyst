@@ -221,3 +221,38 @@ def player_stats(scene, shots, events) -> dict[str, dict]:
             "zones_time": zones, **_movement(path, fps),
         }
     return out
+
+
+def team_stats(players: list[dict], shots: list[dict], events: list[dict]) -> dict[str, dict]:
+    """The same figures for each team: its players' shots and events added up.
+    Shots and events with no known player belong to no team and are left out."""
+    out = {}
+    for team in sorted({p["team"] for p in players if p["team"]}):
+        ids = {p["id"] for p in players if p["team"] == team}
+        mine = [s for s in shots if s["player"] in ids and s["result"] != "unclear"]
+        field = [s for s in mine if s["value"] > 1]
+        threes = [s for s in field if s["value"] == 3]
+        made, att = sum(s["result"] == "made" for s in field), len(field)
+        ev = [e for e in events if e["player"] in ids]
+        n = Counter(e["type"] for e in ev)
+        total = lambda k: round(sum(p["stats"][k] or 0 for p in players if p["id"] in ids), 1)
+        top = max((p for p in players if p["id"] in ids), key=lambda p: p["stats"]["points"])
+        out[team] = {
+            "players": len(ids), "points": sum(s["points"] for s in mine),
+            "fg": _split(field), "two": _split([s for s in field if s["value"] == 2]), "three": _split(threes),
+            "ft": _split([s for s in mine if s["value"] == 1]),
+            "efg": round(100 * (made + 0.5 * sum(s["result"] == "made" for s in threes)) / att, 1) if att else None,
+            "points_per_shot": round(sum(s["points"] for s in field) / att, 2) if att else None,
+            "by_zone": {z: _split([s for s in field if s["zone"] == z])
+                        for z in EXPECTED if any(s["zone"] == z for s in field)},
+            "contested": _split([s for s in field if s["contest"] in ("light", "heavy")]),
+            "open": _split([s for s in field if s["contest"] == "open"]),
+            "passes": n["pass"], "assists": sum(bool(e.get("assist")) for e in ev),
+            "rebounds_offensive": n["rebound_offensive"], "rebounds_defensive": n["rebound_defensive"],
+            "rebounds": n["rebound_offensive"] + n["rebound_defensive"],
+            "steals": n["steal"], "blocks": n["block"], "turnovers": n["turnover"], "fouls": n["foul"],
+            "screens": n["screen"], "mistakes": n["mistake"], "good_plays": n["good_play"],
+            "possession_s": total("possession_s"), "distance_m": total("distance_m"),
+            "top_scorer": top["id"] if top["stats"]["points"] else "",
+        }
+    return out
