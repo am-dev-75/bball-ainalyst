@@ -7,7 +7,7 @@ import re
 
 import anthropic
 
-from .base import (BadOutput, CutOff, InferenceProvider, InferenceRequest, InferenceResult,
+from .base import (BadOutput, CutOff, Interrupted, InferenceProvider, InferenceRequest, InferenceResult,
                    ModelInfo, ProviderError, Usage, parse_json)
 
 # These models accept up to 4784 visual tokens per image; older ones shrink above 1568.
@@ -48,8 +48,9 @@ class AnthropicProvider(InferenceProvider):
             raise ProviderError(f"Anthropic does not know the model '{self.config.model}'.") from e
         except anthropic.RateLimitError as e:
             raise ProviderError("Anthropic rate limit reached. Wait a moment, or lower the parallel requests.") from e
-        except anthropic.APIStatusError as e:
-            raise ProviderError(f"Anthropic error {e.status_code}: {e.message}") from e
+        except anthropic.APIStatusError as e:  # 500 and up, overloaded included, are worth retrying
+            kind = Interrupted if e.status_code >= 500 else ProviderError
+            raise kind(f"Anthropic error {e.status_code}: {e.message}") from e
         except anthropic.APIConnectionError as e:
             raise ProviderError(f"Could not reach {self.config.base_url or 'Anthropic'}.") from e
         except (anthropic.AnthropicError, TypeError) as e:  # raised when no credentials are found

@@ -30,6 +30,7 @@ def run(clip, tmp_path, kind, pan=False, coords="pixel", noise=0.0, oracle=None,
     base = url if kind == "anthropic" else url + "/v1"
     provider = create_provider(ProviderConfig("x", kind, "Fake", "fake-model", base, "test", coords))
     session = InferenceSession(provider, tmp_path / "cache", (1, 1))
+    session.retry_waits = (0, 0)
     raw = pipeline.Pipeline(clip, session, SETTINGS, 0, syn.SECONDS * syn.FPS, {}).run()
     pipeline.save_raw(raw, tmp_path)
     s.shutdown()
@@ -93,6 +94,14 @@ def test_cut_off_replies_are_split(clips, tmp_path):
     check(result)
     tracks = [s for s in server.oracle.requests if s == "track"]
     assert len(tracks) > len(raw.keyframes) / 6 + server.cuts - 1  # the halves were asked for, not the same request again
+
+def test_broken_off_replies_are_asked_again_then_split(clips, tmp_path):
+    """A host that keeps failing half way on groups of more than 3 frames."""
+    raw, result, session, server = run(clips[False], tmp_path, "openai_compatible", break_over=3)
+    groups = -(-len(raw.keyframes) // 6)
+    assert server.breaks == 3 * groups  # each group of 6 asked three times, then split into halves that work
+    check(result)
+
 
 def test_moving_camera(clips, tmp_path):
     raw, result, _, _ = run(clips[True], tmp_path, "openai", pan=True)

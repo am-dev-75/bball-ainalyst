@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import openai
 
-from .base import (BadOutput, CutOff, InferenceProvider, InferenceRequest, InferenceResult,
+from .base import (BadOutput, CutOff, Interrupted, InferenceProvider, InferenceRequest, InferenceResult,
                    ModelInfo, ProviderError, Usage, parse_json)
 
 
@@ -46,10 +46,13 @@ class _OpenAIBase(InferenceProvider):
         except openai.RateLimitError as e:
             raise ProviderError(f"{self.service} rate limit or quota reached: {e.message}") from e
         except openai.APIStatusError as e:
-            raise ProviderError(f"{self.service} error {e.status_code}: {e.message}") from e
+            kind = Interrupted if e.status_code >= 500 else ProviderError
+            raise kind(f"{self.service} error {e.status_code}: {e.message}") from e
         except openai.APIConnectionError as e:
             raise ProviderError(f"Could not reach {self.config.base_url or self.service}.") from e
-        except openai.OpenAIError as e:  # for example a failure reported in the middle of an answer
+        except openai.APIError as e:  # a failure reported in the middle of an answer
+            raise Interrupted(f"{self.service} error: {e.message}") from e
+        except openai.OpenAIError as e:
             raise ProviderError(f"{self.service} error: {e}") from e
         try:
             return InferenceResult(parse_json(text), usage, model)

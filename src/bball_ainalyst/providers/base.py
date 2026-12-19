@@ -31,7 +31,7 @@ class InferenceRequest:
     images: list[Image] = field(default_factory=list)
     effort: str = "low"
     max_tokens: int = 16000
-    retry_cut: bool = True  # False: a reply cut off at max_tokens is raised at once, for the caller to split the work
+    splittable: bool = False  # True: a reply cut off or broken off is raised at once, for the caller to split the work
     tick: Callable[[int], None] = lambda n: None  # call with the characters received; raises to stop
 
 
@@ -65,6 +65,10 @@ class CutOff(ProviderError):
     def __init__(self, usage):
         super().__init__("The reply was cut off at the token limit. Use fewer frames per request.")
         self.usage = usage
+
+
+class Interrupted(ProviderError):
+    """The server broke off the answer, or failed on its side: worth asking again."""
 
 
 class BadOutput(ProviderError):

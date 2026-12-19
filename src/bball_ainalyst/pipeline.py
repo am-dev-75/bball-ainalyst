@@ -13,7 +13,7 @@ import numpy as np
 
 from . import analysis, motion, shots, stages, video
 from .motion import CameraTrack, Flight
-from .providers import CutOff, Image, InferenceRequest
+from .providers import CutOff, Image, InferenceRequest, Interrupted
 from .providers.session import Cancelled, InferenceSession
 
 EVENT_WINDOW = 8.0  # seconds
@@ -219,9 +219,12 @@ class Pipeline:
                 out = self.session.infer(InferenceRequest(
                     "track", stages.SYSTEM, stages.track_prompt(len(group), roster, note), stages.TRACK_SCHEMA,
                     [Image(video.jpeg(frames[k], size), f"Image {i} (t={k / fps:.2f}s)") for i, k in enumerate(group, 1)],
-                    retry_cut=len(group) == 1))
-            except CutOff:
-                # Too much to write for this many frames: ask for each half on its own.
+                    splittable=len(group) > 1))
+            except (CutOff, Interrupted):
+                if len(group) == 1:
+                    raise
+                # Too much to write for this many frames, or a model that keeps failing on them:
+                # ask for each half on its own.
                 half = len(group) // 2
                 dets, balls = {}, {}
                 for part in (group[:half], group[half:]):

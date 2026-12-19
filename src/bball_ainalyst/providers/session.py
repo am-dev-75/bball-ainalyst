@@ -11,7 +11,7 @@ from pathlib import Path
 
 import jsonschema
 
-from .base import BadOutput, CutOff, InferenceProvider, InferenceRequest, ProviderError, Usage
+from .base import BadOutput, CutOff, InferenceProvider, Interrupted, InferenceRequest, ProviderError, Usage
 
 # USD per million tokens (input, output), from the providers' price pages, December 2026.
 # Override or extend in Settings; a model without a price shows tokens only.
@@ -118,6 +118,21 @@ class InferenceSession:
             raise box["error"]
         return box["result"]
 
+    retry_waits = (3.0, 10.0)  # seconds before asking again when the server breaks off an answer
+
+    def _call_again(self, request: InferenceRequest):
+        """_call, asking again when the server breaks off or fails on its side."""
+        for wait in (*self.retry_waits, None):
+            try:
+                return self._call(request)
+            except Interrupted as e:
+                if wait is None:
+                    raise Interrupted(f"The server broke off the answer {len(self.retry_waits) + 1} times ({request.stage}): {e} "
+                                      "This is usually a passing problem of the service. Finished requests are cached, "
+                                      "so trying again later continues from here; another model may also help.") from e
+                if self.cancel.wait(wait):
+                    raise Cancelled from e
+
     def infer(self, request: InferenceRequest) -> dict:
         path = self.cache_dir / f"{self._key(request)}.json"
         if path.exists():
@@ -136,10 +151,10 @@ class InferenceSession:
                 request = InferenceRequest(**{**request.__dict__, "prompt":
                                               f"{original}\n\nYour previous answer was rejected: {error}"})
             try:
-                result = self._call(request)
+                result = self._call_again(request)
             except CutOff as e:
                 self._bill(e.usage)
-                if not request.retry_cut:
+                if request.splittable:
                     raise
                 error = str(e)
                 continue

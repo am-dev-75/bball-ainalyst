@@ -88,6 +88,8 @@ class Handler(BaseHTTPRequestHandler):
             cut = stage == "track" and s.cut_over and len(images) > s.cut_over
             s.cuts += cut
             text = text[:len(text) // 2] if cut else text
+            broken = stage == "track" and s.break_over and len(images) > s.break_over
+            s.breaks += broken
             text = f"Sure!\n```json\n{text}\n```" if s.no_schema else text
             base = {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": body["model"]}
             chunks = [{"delta": {"role": "assistant", "content": "", "reasoning": "hmm"}}] + [
@@ -95,8 +97,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")
             self.end_headers()
-            for c in chunks:
+            for c in chunks[:2] if broken else chunks:
                 self.wfile.write(f"data: {json.dumps({**base, 'choices': [{'index': 0, 'finish_reason': None, **c}]})}\n\n".encode())
+            if broken:  # as OpenRouter reports a host that gave up half way
+                error = {"message": "Upstream error from Alibaba: Model output became abnormal", "code": 502}
+                self.wfile.write(f"data: {json.dumps({'error': error})}\n\ndata: [DONE]\n\n".encode())
+                return
             usage = {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}
             self.wfile.write(f"data: {json.dumps({**base, 'choices': [], 'usage': usage})}\n\ndata: [DONE]\n\n".encode())
 
@@ -124,9 +130,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode())
 
 
-def serve(oracle, no_schema=False, no_effort=False, cut_over=0):
+def serve(oracle, no_schema=False, no_effort=False, cut_over=0, break_over=0):
     s = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     s.oracle, s.no_schema, s.no_effort, s.bodies = oracle, no_schema, no_effort, []
-    s.cut_over, s.cuts = cut_over, 0
+    s.cut_over, s.cuts, s.break_over, s.breaks = cut_over, 0, break_over, 0
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return s, f"http://127.0.0.1:{s.server_port}"
