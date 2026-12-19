@@ -200,7 +200,7 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
                     src.unlink(missing_ok=True)
             v = {"width": info.width, "height": info.height, "fps": info.fps, "frames": info.frames,
                  "duration": round(info.duration, 2)}
-            store.change(pid, lambda m: m.update(video=v, range=[0, round(min(info.duration, 60), 2)]))
+            store.change(pid, lambda m: m.update(video=v, range=[0, v["duration"]]))
 
         store.start(pid, "import", work)
 
@@ -240,7 +240,10 @@ def create_app(allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1
     @app.get("/api/projects/{pid}")
     def project(pid: str):
         meta = store.read(pid)
-        return {**summary(meta), "range": meta["range"], "reports": meta["reports"],
+        analysed = (store.folder(pid) / "raw.json").exists()
+        # Before the first analysis the whole video is offered; after it, the part analysed.
+        whole = [0, meta["video"]["duration"]] if meta["video"] else meta["range"]
+        return {**summary(meta), "range": meta["range"] if analysed else whole, "reports": meta["reports"],
                 "writing": {pl: w["began"] for (p, pl), w in store.writing.items() if p == pid and not w["done"]},
                 "video_export": (store.folder(pid) / "annotated.mp4").exists(),
                 "edited_players": list(meta["edits"].get("players", {})),

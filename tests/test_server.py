@@ -81,6 +81,8 @@ def test_whole_flow(client, tmp_path):
     assert not wait(client, pid)["error"]
     base = f"/api/projects/{pid}"
     assert client.get(base).json()["name"] == "game.mp4" and client.get(base).json()["result"] is None
+    fresh = client.get(base).json()
+    assert fresh["range"] == [0, fresh["video"]["duration"]]  # the whole video until something is analysed
     part = client.get(f"{base}/video", headers={"Range": "bytes=0-99"})
     assert part.status_code == 206 and len(part.content) == 100
 
